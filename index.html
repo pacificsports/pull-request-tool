@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1446</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1447</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -42653,6 +42653,95 @@ function tpRefreshRow(sty, onlyBest){
       });
     });
 }
+/* ══════════ TPDONE-1 · ✔ 가격 끝냄 표시 ══════════
+   pr_config 의 `tp_done` 한 줄에 {스타일(|K): {at, by}} 로 적는다.
+   ⚠ 이 줄은 여럿이 같이 쓴다 - 누를 때마다 다시 읽어서 한 열쇠만 합친다. */
+const TPD_KEY = 'tp_done';
+let _tpDone = null;          /* null = 아직 못 읽음 */
+
+async function tpDoneLoad(){
+  try{
+    const r = await sbFetch('/rest/v1/pr_config?select=v&k=eq.' + encodeURIComponent(TPD_KEY));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    _tpDone = (Array.isArray(j) && j[0] && j[0].v && typeof j[0].v === 'object') ? j[0].v : {};
+  }catch(e){ _tpDone = null; }
+}
+function tpDoneKey(sty, kidRow){ return String(sty).trim() + (kidRow ? '|K' : ''); }
+function tpDoneIs(sty, kidRow){ return !!(_tpDone && _tpDone[tpDoneKey(sty, kidRow)]); }
+
+function tpDoneSpanHtml(sty, kidRow){
+  const on = tpDoneIs(sty, kidRow);
+  const d  = (_tpDone && _tpDone[tpDoneKey(sty, kidRow)]) || null;
+  const when = (d && d.at) ? String(d.at).slice(0, 10) : '';
+  const who  = (d && d.by) ? String(d.by).split('@')[0] : '';
+  const tip = (_tpDone === null)
+    ? 'The done marks could not be read. Reopen this screen.'
+    : (on ? ('Prices are final'
+             + (when ? (' \u2014 marked ' + when + (who ? (' by ' + who) : '')) : '')
+             + '. Click to undo.')
+          : 'Click when this line\u2019s prices are final.');
+  return '<span onclick="tpDoneToggle(\'' + esc(sty) + '\',' + (kidRow ? 'true' : 'false') + ')"'
+    + ' title="' + esc(tip) + '"'
+    + ' style="display:inline-block;width:21px;height:21px;line-height:20px;border-radius:5px;'
+    + 'cursor:pointer;font-weight:900;font-size:13px;'
+    + (on ? 'border:1px solid #6ee7b7;background:#ecfdf5;color:#047857;'
+          : 'border:1px dashed #cbd5e1;background:#fff;color:#e5e7eb;')
+    + '">\u2714</span>';
+}
+function tpDoneCellHtml(r, kidRow){
+  const sty = String(r.style_number).trim();
+  return '<td class="tpd-cell" data-on="' + (tpDoneIs(sty, kidRow) ? '1' : '0') + '"'
+    + ' id="tpd-' + esc(sty) + (kidRow ? '-K' : '') + '"'
+    + ' style="text-align:center;white-space:nowrap;">' + tpDoneSpanHtml(sty, kidRow) + '</td>';
+}
+function tpDoneCellSync(sty, kidRow){
+  const td = document.getElementById('tpd-' + String(sty).trim() + (kidRow ? '-K' : ''));
+  if(!td) return;
+  td.setAttribute('data-on', tpDoneIs(sty, kidRow) ? '1' : '0');
+  td.innerHTML = tpDoneSpanHtml(sty, kidRow);
+}
+/* ⭐ 세는 곳은 화면 그 자체다 - 「보여주는 곳」과 「세는 곳」이 따로면 반드시 어긋난다 */
+function tpDoneCountSync(){
+  const el = document.getElementById('tp-done-n'); if(!el) return;
+  const list = document.getElementsByClassName('tpd-cell');
+  let n = 0;
+  for(let i = 0; i < list.length; i++){ if(list[i].getAttribute('data-on') === '1') n++; }
+  el.textContent = String(n);
+}
+async function tpDoneToggle(sty, kidRow){
+  const key = tpDoneKey(sty, kidRow);
+  ccMark('saving');
+  /* ⚠ 다시 읽어서 합친다 - 내 화면의 낡은 벌로 남의 표시를 지우면 안 된다 */
+  let cur = {};
+  try{
+    const r = await sbFetch('/rest/v1/pr_config?select=v&k=eq.' + encodeURIComponent(TPD_KEY));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    cur = (Array.isArray(j) && j[0] && j[0].v && typeof j[0].v === 'object') ? j[0].v : {};
+  }catch(e){
+    ccMark('dirty'); try{ showToast('Could not read the done marks \u2014 nothing was changed.'); }catch(_){}
+    return;
+  }
+  if(cur[key]) delete cur[key];
+  else cur[key] = { at: new Date().toISOString(),
+                    by: (typeof SESS === 'object' && SESS && SESS.email) ? SESS.email : null };
+  try{
+    const w = await sbFetch('/rest/v1/pr_config?on_conflict=k', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify([{ k: TPD_KEY, v: cur, updated_at: new Date().toISOString() }]) });
+    if(!w.ok) throw new Error('HTTP ' + w.status);
+    const j = await w.json();
+    /* ⚠ 200 이어도 0줄일 수 있다 */
+    if(!Array.isArray(j) || j.length !== 1) throw new Error('changed ' + (j ? j.length : 0) + ' rows');
+    _tpDone = cur;
+    tpDoneCellSync(sty, kidRow);
+    tpDoneCountSync();
+    ccMark('ok');
+  }catch(e){
+    ccMark('dirty'); try{ showToast('Could not save the mark: ' + e.message); }catch(_){}
+  }
+}
 function tpMarginHtml(r, kidRow){
   const sty = String(r.style_number).trim();
   const c = tpCostOf(r, kidRow);
@@ -42697,6 +42786,7 @@ function tpRowHtml(r, kidRow){
   TP_LEVELS.forEach(function(p){ h += tpCell(r, p[0], kidRow); });
   h += '<td id="tpm-' + esc(sty) + (kidRow ? '-K' : '') + '" style="text-align:right;white-space:nowrap;">'
      + tpMarginHtml(r, kidRow) + '</td>';
+  h += tpDoneCellHtml(r, kidRow);          /* TPDONE-1 */
   h += '</tr>';
   return h;
 }
@@ -42709,16 +42799,19 @@ function tpBodyHtml(filter){
     return !f || String(r.style_number).toLowerCase().indexOf(f) >= 0
               || String(r.description || '').toLowerCase().indexOf(f) >= 0;
   });
-  let nSet = 0, nAll = 0;
+  let nSet = 0, nAll = 0, nDone = 0;
   rows.forEach(function(r){
     [false, true].forEach(function(k){
       if(k && !tpIsKid(r)) return;
       nAll++;
       if(Number(tpVal(String(r.style_number).trim(), 'best', tpFieldOf(r, k))) > 0) nSet++;
+      if(tpDoneIs(String(r.style_number).trim(), k)) nDone++;
     });
   });
   let h = '<div style="padding:8px 2px 6px;font-size:11.5px;color:#374151;">'
     + '<b>' + nSet + '</b> of ' + nAll + ' lines have a best price &nbsp;\u00b7&nbsp; '
+    + '<b id="tp-done-n" style="color:#047857;">' + nDone + '</b>'
+    + '<span style="color:#047857;"> of ' + nAll + ' marked \u2714 done</span> &nbsp;\u00b7&nbsp; '
     + '<span style="color:#6b7280;">Type in a box and tab out \u2014 it saves by itself. '
     + 'Leave a box empty for <b>not decided yet</b>; empty is not zero.</span>'
     + ' <span class="cc-saved" style="margin-left:8px;"></span></div>'
@@ -42733,7 +42826,8 @@ function tpBodyHtml(filter){
   TP_LEVELS.forEach(function(p){
     h += '<th' + (p[0] === 'best' ? ' style="background:#047857;color:#fff;"' : '') + '>' + p[1] + '</th>';
   });
-  h += '<th title="Best price over cost">Margin</th></tr>';
+  h += '<th title="Best price over cost">Margin</th>'
+     + '<th title="Tick it when this line\u2019s prices are final">\u2714 Done</th></tr>';
   rows.forEach(function(r){
     h += tpRowHtml(r, false);
     if(tpIsKid(r)) h += tpRowHtml(r, true);
@@ -43386,6 +43480,7 @@ async function costOpen(){
   await ccBoxLoad();                    /* BOXTYPE-1 */
   await ccOffLoad();                    /* SIZEOFF-1 */
   await tpLoad();                       /* TIERPRICE-1 */
+  await tpDoneLoad();                   /* TPDONE-1 */
   /* 🔴🔴 WTSAFE-1 - 이것을 안 읽으면 Lbs/box 칸이 전부 빈 채로 보이고,
      거기에 치면 저장이 남의 줄을 지웠다 (2026-11-12 사고). */
   await bxWtLoad();
