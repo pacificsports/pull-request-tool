@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1449</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1450</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -55196,20 +55196,63 @@ function psDragOver(ev, key){
   tr.style.boxShadow = after ? 'inset 0 -3px 0 #1d4ed8' : 'inset 0 3px 0 #1d4ed8';
 }
 function psDragLeave(ev){ try{ ev.currentTarget.style.boxShadow = ''; }catch(e){} }
-async function psDrop(ev, key){
-  ev.preventDefault();
-  try{ ev.currentTarget.style.boxShadow = ''; }catch(e){}
-  const from = _psDragKey; _psDragKey = '';
-  if(!from || from === key || !psOrdCanDrag()) return;
-  const tr = ev.currentTarget, r = tr.getBoundingClientRect();
-  const after = (ev.clientY - r.top) > r.height / 2;
+/* PSORDER-2 - 옮기는 셈은 **여기 한 군데**다 (끌어 놓기도, 집었다 놓기도 이것을 쓴다) */
+async function psMoveTo(from, key, after){
+  if(!from || from === key || !psOrdCanDrag()){ _psPick = ''; renderPsSheet(); return; }
   const list = psOrdFull(_psTab);
-  const i = list.indexOf(from); if(i < 0) return;
+  const i = list.indexOf(from); if(i < 0){ _psPick = ''; return; }
   list.splice(i, 1);
   let j = list.indexOf(key); if(j < 0) j = list.length - 1;
   list.splice(after ? j + 1 : j, 0, from);
+  _psPick = '';
   if(await psOrdSave(_psTab, list)) renderPsSheet();
 }
+async function psDrop(ev, key){
+  ev.preventDefault();
+  try{ ev.currentTarget.style.boxShadow = ''; }catch(e){}
+  psAutoScrollStop();
+  const from = _psDragKey; _psDragKey = '';
+  const tr = ev.currentTarget, r = tr.getBoundingClientRect();
+  const after = (ev.clientY - r.top) > r.height / 2;
+  await psMoveTo(from, key, after);
+}
+/* PSORDER-2 ① - 끄는 중에 가장자리에 닿으면 표가 저절로 굴러간다.
+   ⚠ 표가 제 칸 안에서 스크롤되기 때문에, 이것이 없으면 보이는 줄 안에서만 옮길 수 있다. */
+let _psScrollT = 0, _psScrollDir = 0;
+function psAutoScroll(ev){
+  const box = document.getElementById('ps-body'); if(!box) return;
+  const r = box.getBoundingClientRect(), edge = 70;
+  let d = 0;
+  if(ev.clientY < r.top + edge) d = -1;
+  else if(ev.clientY > r.bottom - edge) d = 1;
+  if(d === _psScrollDir) return;
+  _psScrollDir = d;
+  if(_psScrollT){ clearInterval(_psScrollT); _psScrollT = 0; }
+  if(d){
+    _psScrollT = setInterval(function(){
+      const b = document.getElementById('ps-body');
+      if(!b || !_psDragKey){ psAutoScrollStop(); return; }
+      b.scrollTop += _psScrollDir * 24;
+    }, 30);
+  }
+}
+function psAutoScrollStop(){
+  if(_psScrollT) clearInterval(_psScrollT);
+  _psScrollT = 0; _psScrollDir = 0;
+}
+/* PSORDER-2 ② - 집었다 놓기. 멀리 옮길 때는 끄는 것보다 이쪽이 쉽다. */
+let _psPick = '';
+function psPickToggle(ev, key){
+  try{ ev.stopPropagation(); }catch(e){}
+  if(!psOrdCanDrag()){ showToast('\u26A0 Clear the search and the filter first'); return; }
+  if(_psPick === key){ _psPick = ''; renderPsSheet(); return; }     /* 다시 누르면 취소 */
+  if(!_psPick){ _psPick = key; renderPsSheet(); return; }
+  const tr = ev.currentTarget && ev.currentTarget.parentNode;
+  let after = false;
+  try{ const r = tr.getBoundingClientRect(); after = (ev.clientY - r.top) > r.height / 2; }catch(e){}
+  psMoveTo(_psPick, key, after);
+}
+function psPickCancel(){ _psPick = ''; renderPsSheet(); }
 async function psOrdAddGap(){
   if(!psOrdCanDrag()){ showToast('\u26A0 Clear the search and the filter first'); return; }
   const list = psOrdFull(_psTab);
@@ -55242,11 +55285,22 @@ function renderPsSheet(){
   const _byId = {}; rows.forEach(function(x){ _byId[x.st] = x; });
   const _canDrag = psOrdCanDrag();
   const _handle = function(k){
-    return '<td style="text-align:center;width:22px;padding:0 2px;' + (_canDrag ? 'cursor:grab;color:#94a3b8;' : 'color:#e5e7eb;') + '"'
-      + (_canDrag ? (' draggable="true" ondragstart="psDragStart(event,\'' + esc(k) + '\')" ondragend="_psDragKey=\'\'"') : '')
-      + ' title="' + (_canDrag ? 'Drag to move this line' : 'Clear the search and the filter to move lines') + '">\u283F</td>';
+    const picked = (_psPick === k);
+    const held = !!_psPick;
+    const tip = !_canDrag ? 'Clear the search and the filter to move lines'
+              : picked ? 'Click again to cancel'
+              : held   ? 'Click here to drop it \u2014 top half = above this line, bottom half = below'
+              : 'Drag it, or click once to pick it up and click again where it should go';
+    return '<td style="text-align:center;width:22px;padding:0 2px;font-size:13px;'
+      + (!_canDrag ? 'color:#e5e7eb;' : picked ? 'cursor:pointer;color:#b45309;background:#fef3c7;font-weight:900;'
+                                              : 'cursor:pointer;color:' + (held ? '#1d4ed8' : '#94a3b8') + ';') + '"'
+      + (_canDrag ? (' draggable="true" onclick="psPickToggle(event,\'' + esc(k) + '\')"'
+                     + ' ondragstart="psDragStart(event,\'' + esc(k) + '\')"'
+                     + ' ondragend="_psDragKey=\'\';psAutoScrollStop();"') : '')
+      + ' title="' + tip + '">' + (picked ? '\u270B' : '\u283F') + '</td>';
   };
   const _trOpen = function(k, extra){
+    if(_psPick === k) extra = (extra || '') + ' style="background:#fffbeb;box-shadow:inset 0 0 0 2px #fcd34d;"';
     return '<tr data-k="' + esc(k) + '"'
       + (_canDrag ? (' ondragover="psDragOver(event,\'' + esc(k) + '\')" ondragleave="psDragLeave(event)" ondrop="psDrop(event,\'' + esc(k) + '\')"') : '')
       + (extra || '') + '>';
@@ -55312,7 +55366,22 @@ function renderPsSheet(){
   const head = _psTab==='kids'
     ? `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>TODDLER<br><span style="font-weight:400;font-size:9px;">2T-4T</span></th><th>JUVY<br><span style="font-weight:400;font-size:9px;">S-L</span></th><th>YOUTH<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">2T-5T</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>NOTES</th></tr>`
     : `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>XS–XL</th><th>2XL</th><th>3XL</th><th>4XL</th><th>5XL</th><th>NOTES</th></tr>`;
-  el.innerHTML = `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:0;z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="12" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
+  /* PSORDER-2 - 집고 있는 동안에는 무엇을 해야 하는지 맨 위에 적어 둔다 */
+  const _pickBar = (_canDrag && _psPick)
+    ? ('<div style="position:sticky;top:0;z-index:3;background:#fef3c7;border-bottom:2px solid #fcd34d;'
+       + 'padding:7px 10px;font-size:12.5px;font-weight:800;color:#92400e;display:flex;align-items:center;gap:10px;">'
+       + '\u270B Holding <b style="font-family:Consolas,monospace;">' + esc(psIsGap(_psPick) ? 'blank line' : _psPick) + '</b>'
+       + '<span style="font-weight:600;">\u2014 scroll anywhere and click the \u283F where it should go '
+       + '(top half = above that line, bottom half = below)</span>'
+       + '<button class="btn btn-sm" style="margin-left:auto;" onclick="psPickCancel()">Cancel</button></div>')
+    : '';
+  el.innerHTML = _pickBar + `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:${_pickBar?'34px':'0'};z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="12" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
+  /* PSORDER-2 - 끄는 동안 칸 가장자리에서 저절로 굴러가게 한다 */
+  try{
+    el.ondragover = function(e){ if(_psDragKey){ e.preventDefault(); psAutoScroll(e); } };
+    el.ondrop = function(){ psAutoScrollStop(); };
+    el.ondragleave = function(){ };
+  }catch(e){}
   /* PSALL-1 - 중간 모양(일부만 골랐다)은 속성으로 못 준다 */
   try{ const _a = document.getElementById('ps-all'); if(_a){ _a.checked = _psAllOn; _a.indeterminate = _psSomeOn; } }catch(e){}
   psFootUpdate();
