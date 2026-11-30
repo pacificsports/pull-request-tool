@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1448</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1449</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -54921,6 +54921,9 @@ async function openCustPrices(cust){
     <div style="padding:8px 18px;display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--border);">
       <button class="btn btn-sm" id="ps-tab-adult" onclick="_psTab='adult';renderPsSheet();">👕 Adults</button>
       <button class="btn btn-sm" id="ps-tab-kids" onclick="_psTab='kids';renderPsSheet();">👦 Kids</button>
+      <!-- PSORDER-1 - 줄을 손으로 끌어 놓는다. 빈 줄로 묶음을 나눈다 -->
+      <button class="btn btn-sm" onclick="psOrdAddGap()" title="Add a blank line, then drag it between two groups">➕ Blank line</button>
+      <button class="btn btn-sm" onclick="psOrdReset()" title="Put every line back in style-number order">↺ Order</button>
       <!-- PSHIST-1 - 지난 오더에서 빠진 가격을 끌어온다. 채울 게 없으면 안 보인다 -->
       <button class="btn btn-sm" id="ps-hist-btn" style="display:none;background:#fffbeb;color:#92400e;border-color:#fcd34d;font-weight:800;" onclick="psHistOpen()" title="This customer has bought styles that have no price on this sheet. Pull the price they actually paid.">📜 From orders</button>
       <!-- PSTIER-1 - 거래처에 적어 둔 등급에서 채운다. 이미 값이 있는 줄은 사람이 체크해야 바뀐다 -->
@@ -54939,6 +54942,7 @@ async function openCustPrices(cust){
   </div>`;
   document.body.appendChild(div);
   initModalDrag(div);
+  await psOrdLoad();                 /* PSORDER-1 - 줄 차례 */
   const ps = await loadImsPricesFor(_psCust);
   const lk = document.getElementById('ps-imslink');
   if(ps){
@@ -55098,6 +55102,128 @@ function psRows(){
     .sort((a,b)=>a.st.localeCompare(b.st, undefined, {numeric:true}));
 }
 function psIsKid(x){ return /kid|toddler|juvy|youth/i.test(x.cat); }
+/* ══════════ PSORDER-1 · 줄 순서를 손으로 정한다 ══════════
+   pr_config 의 `ps_row_order` 한 줄에 {adult:[...], kids:[...]} 로 적는다.
+   ⚠ 모든 거래처가 같은 순서를 쓴다 (가격이 아니라 **차례**라서 거래처마다 둘 이유가 없다).
+   ⚠ 저장된 목록에 없는 스타일은 뒤에 번호순으로 붙는다 - 새 스타일이 조용히 사라지면 안 된다. */
+const PSORD_KEY = 'ps_row_order';
+const PS_GAP = '~GAP~';
+let _psOrd = null;            /* null = 아직 못 읽음 */
+let _psOrdBusy = false;
+let _psDragKey = '';
+
+function psIsGap(k){ return String(k || '').indexOf(PS_GAP) === 0; }
+async function psOrdLoad(){
+  try{
+    const r = await sbFetch('/rest/v1/pr_config?select=v&k=eq.' + encodeURIComponent(PSORD_KEY));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const v = (Array.isArray(j) && j[0] && j[0].v && typeof j[0].v === 'object') ? j[0].v : {};
+    _psOrd = { adult: Array.isArray(v.adult) ? v.adult : [], kids: Array.isArray(v.kids) ? v.kids : [] };
+  }catch(e){ _psOrd = null; }
+}
+function psOrdList(tab){
+  const t = (tab === 'kids') ? 'kids' : 'adult';
+  return (_psOrd && Array.isArray(_psOrd[t])) ? _psOrd[t].slice() : [];
+}
+/* 그 탭의 스타일 전부 (검색·필터와 무관하게) */
+function psAllKeys(tab){
+  const keys = Object.keys(SAFE_MAP).length  ? Object.keys(SAFE_MAP)
+             : Object.keys(PRICE_MAP).length ? Object.keys(PRICE_MAP)
+             : Object.keys(STYLE_MASTER);
+  return keys.filter(function(st){ return (tab === 'kids') === psIsKid({ cat: psMeta(st).cat }); })
+             .sort(function(a, b){ return a.localeCompare(b, undefined, { numeric: true }); });
+}
+/* 저장된 차례 + 아직 자리를 못 받은 스타일(뒤에 번호순) */
+function psOrdFull(tab){
+  const all = psAllKeys(tab), have = {}, out = [], seen = {};
+  all.forEach(function(k){ have[k] = 1; });
+  psOrdList(tab).forEach(function(k){
+    if(psIsGap(k)){ if(!seen[k]){ seen[k] = 1; out.push(k); } return; }
+    if(have[k] && !seen[k]){ seen[k] = 1; out.push(k); }
+  });
+  all.forEach(function(k){ if(!seen[k]){ seen[k] = 1; out.push(k); } });
+  return out;
+}
+function psOrdNextGap(tab){
+  let n = 1;
+  const used = {};
+  psOrdList(tab).forEach(function(k){ if(psIsGap(k)) used[k] = 1; });
+  while(used[PS_GAP + n]) n++;
+  return PS_GAP + n;
+}
+/* ⚠ 다시 읽어서 그 탭만 갈아끼운다 - 내 화면의 낡은 벌로 다른 탭을 지우면 안 된다 */
+async function psOrdSave(tab, list){
+  const t = (tab === 'kids') ? 'kids' : 'adult';
+  if(_psOrdBusy) return false;
+  _psOrdBusy = true;
+  try{
+    const r = await sbFetch('/rest/v1/pr_config?select=v&k=eq.' + encodeURIComponent(PSORD_KEY));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const cur = (Array.isArray(j) && j[0] && j[0].v && typeof j[0].v === 'object') ? j[0].v : {};
+    cur[t] = list.slice();
+    const w = await sbFetch('/rest/v1/pr_config?on_conflict=k', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify([{ k: PSORD_KEY, v: cur, updated_at: new Date().toISOString() }]) });
+    if(!w.ok) throw new Error('HTTP ' + w.status);
+    const back = await w.json();
+    /* ⚠ 200 이어도 0줄일 수 있다 */
+    if(!Array.isArray(back) || back.length !== 1) throw new Error('changed ' + (back ? back.length : 0) + ' rows');
+    _psOrd = { adult: Array.isArray(cur.adult) ? cur.adult : [], kids: Array.isArray(cur.kids) ? cur.kids : [] };
+    _psOrdBusy = false;
+    return true;
+  }catch(e){
+    _psOrdBusy = false;
+    showToast('\u26A0 Could not save the order: ' + (e.message || e));
+    return false;
+  }
+}
+/* 끌 수 있는 상태인가 - 검색·필터 중에는 화면이 일부라서 순서를 건드리면 안 된다 */
+function psOrdCanDrag(){ return !String(_psQ || '').trim() && _psFilter === 'all' && _psOrd !== null; }
+function psDragStart(ev, key){
+  if(!psOrdCanDrag()){ ev.preventDefault(); return; }
+  _psDragKey = key;
+  try{ ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', key); }catch(e){}
+}
+function psDragOver(ev, key){
+  if(!_psDragKey || key === _psDragKey) return;
+  ev.preventDefault();
+  try{ ev.dataTransfer.dropEffect = 'move'; }catch(e){}
+  const tr = ev.currentTarget;
+  const r = tr.getBoundingClientRect();
+  const after = (ev.clientY - r.top) > r.height / 2;
+  tr.style.boxShadow = after ? 'inset 0 -3px 0 #1d4ed8' : 'inset 0 3px 0 #1d4ed8';
+}
+function psDragLeave(ev){ try{ ev.currentTarget.style.boxShadow = ''; }catch(e){} }
+async function psDrop(ev, key){
+  ev.preventDefault();
+  try{ ev.currentTarget.style.boxShadow = ''; }catch(e){}
+  const from = _psDragKey; _psDragKey = '';
+  if(!from || from === key || !psOrdCanDrag()) return;
+  const tr = ev.currentTarget, r = tr.getBoundingClientRect();
+  const after = (ev.clientY - r.top) > r.height / 2;
+  const list = psOrdFull(_psTab);
+  const i = list.indexOf(from); if(i < 0) return;
+  list.splice(i, 1);
+  let j = list.indexOf(key); if(j < 0) j = list.length - 1;
+  list.splice(after ? j + 1 : j, 0, from);
+  if(await psOrdSave(_psTab, list)) renderPsSheet();
+}
+async function psOrdAddGap(){
+  if(!psOrdCanDrag()){ showToast('\u26A0 Clear the search and the filter first'); return; }
+  const list = psOrdFull(_psTab);
+  list.unshift(psOrdNextGap(_psTab));
+  if(await psOrdSave(_psTab, list)){ renderPsSheet(); showToast('\u2795 Blank line added at the top \u2014 drag it where you want it'); }
+}
+async function psOrdDelGap(key){
+  const list = psOrdFull(_psTab).filter(function(k){ return k !== key; });
+  if(await psOrdSave(_psTab, list)) renderPsSheet();
+}
+async function psOrdReset(){
+  if(!confirm('\u26A0 Put every line back in style-number order?\n\nBlank lines are removed. Prices are not touched.')) return;
+  if(await psOrdSave(_psTab, [])){ renderPsSheet(); showToast('\u21BA Back to style-number order'); }
+}
 function psFootUpdate(){
   const all = Object.values((_imsPS[_psGk]||{rows:{}}).rows);
   const priced = all.filter(p=>p.base_price || p.price_toddler || p.price_juvy || p.price_youth).length;
@@ -55112,9 +55238,22 @@ function renderPsSheet(){
   if(ta) ta.style.cssText = _psTab==='adult' ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:800;' : '';
   if(tk) tk.style.cssText = _psTab==='kids' ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:800;' : '';
   const rows = psRows().filter(x=> _psTab==='kids' ? psIsKid(x) : !psIsKid(x));
+  /* PSORDER-1 - 보이는 줄을 스타일 번호로 찾을 수 있게 해 두고, 차례는 저장된 목록을 따른다 */
+  const _byId = {}; rows.forEach(function(x){ _byId[x.st] = x; });
+  const _canDrag = psOrdCanDrag();
+  const _handle = function(k){
+    return '<td style="text-align:center;width:22px;padding:0 2px;' + (_canDrag ? 'cursor:grab;color:#94a3b8;' : 'color:#e5e7eb;') + '"'
+      + (_canDrag ? (' draggable="true" ondragstart="psDragStart(event,\'' + esc(k) + '\')" ondragend="_psDragKey=\'\'"') : '')
+      + ' title="' + (_canDrag ? 'Drag to move this line' : 'Clear the search and the filter to move lines') + '">\u283F</td>';
+  };
+  const _trOpen = function(k, extra){
+    return '<tr data-k="' + esc(k) + '"'
+      + (_canDrag ? (' ondragover="psDragOver(event,\'' + esc(k) + '\')" ondragleave="psDragLeave(event)" ondrop="psDrop(event,\'' + esc(k) + '\')"') : '')
+      + (extra || '') + '>';
+  };
   const num = v => (v==null||v===''||isNaN(parseFloat(v))) ? null : parseFloat(v);
   const inp = (st,f,val,ph)=>`<input class="num" value="${num(val)!=null?Number(val).toFixed(2):''}" placeholder="${ph||'—'}" onchange="psSet('${esc(st)}','${f}',this.value,this)" style="width:64px;text-align:right;font-family:Consolas,monospace;padding:5px 6px;">`;
-  const body = rows.map(x=>{
+  const _rowHtml = x=>{
     const p = x.p || {};
     const on = !!p.included;
     const common = `
@@ -55132,7 +55271,7 @@ function renderPsSheet(){
       const kcell = (f, on2) => on2
         ? `<td style="white-space:nowrap;"><span style="color:#94a3b8;">$</span> ${inp(x.st,f,p[f])}</td>`
         : `<td style="text-align:center;background:#f3f4f6;color:#d1d5db;">—</td>`;
-      return `<tr>${common}
+      return `${_trOpen(x.st)}${_handle(x.st)}${common}
         ${kcell('price_toddler', isTod)}
         ${kcell('price_juvy', isJv)}
         ${kcell('price_youth', isYt)}
@@ -55144,12 +55283,24 @@ function renderPsSheet(){
     /* 원가가 보이면 예전 판정 그대로. 원가를 못 보는 직원은 사이즈 범위로 판정한다
        (그러지 않으면 4XL·5XL 칸이 통째로 사라진다) — v1129 */
     const has = f => psHasBig(x, f);
-    return `<tr>${common}
+    return `${_trOpen(x.st)}${_handle(x.st)}${common}
       <td style="white-space:nowrap;"><span style="color:#94a3b8;">$</span> ${inp(x.st,'base_price',p.base_price,'—')}</td>
       <td>${inp(x.st,'price_2xl',p.price_2xl,auto('2XL'))}</td>
       <td>${inp(x.st,'price_3xl',p.price_3xl,auto('3XL'))}</td>
       <td>${has('4xl') ? inp(x.st,'price_4xl',p.price_4xl,auto('4XL')) : '<span class="muted">—</span>'}</td>
       <td>${has('5xl') ? inp(x.st,'price_5xl',p.price_5xl,auto('5XL')) : '<span class="muted">—</span>'}</td>${tail}</tr>`;
+  };
+  /* PSORDER-1 - 저장된 차례대로 그린다. 걸러진 스타일은 건너뛰고,
+     빈 줄은 검색·필터가 없을 때만 그린다 (화면이 일부일 때 빈 줄은 뜻이 없다) */
+  const body = psOrdFull(_psTab).map(function(k){
+    if(psIsGap(k)){
+      if(!_canDrag) return '';
+      return _trOpen(k, ' style="background:#f8fafc;"') + _handle(k)
+        + '<td colspan="9" style="padding:0;height:13px;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;"></td>'
+        + '<td style="text-align:center;padding:0;"><a href="javascript:void(0)" onclick="psOrdDelGap(\'' + esc(k) + '\')"'
+        + ' title="Remove this blank line" style="text-decoration:none;color:#b91c1c;font-size:12px;">\u2715</a></td></tr>';
+    }
+    const x = _byId[k]; return x ? _rowHtml(x) : '';
   }).join('');
   /* PSALL-1 - 머리줄 체크박스에 지금 상태를 비춘다. 안 비추면 늘 빈 칸이라
      두 번째 클릭도 「전체선택」이 된다 (그게 안 되던 이유다) */
@@ -55157,10 +55308,11 @@ function renderPsSheet(){
   const _psOn = _psVis.filter(function(x){ const c = (_imsPS[_psGk] && _imsPS[_psGk].rows) ? _imsPS[_psGk].rows[x.st] : null; return !!(c && c.included); }).length;
   const _psAllOn = _psVis.length > 0 && _psOn === _psVis.length;
   const _psSomeOn = _psOn > 0 && !_psAllOn;
+  const _hdrDrag = '<th style="width:22px;" title="Drag the handle to move a line"></th>';
   const head = _psTab==='kids'
-    ? `<tr><th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>TODDLER<br><span style="font-weight:400;font-size:9px;">2T-4T</span></th><th>JUVY<br><span style="font-weight:400;font-size:9px;">S-L</span></th><th>YOUTH<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">2T-5T</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>NOTES</th></tr>`
-    : `<tr><th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>XS–XL</th><th>2XL</th><th>3XL</th><th>4XL</th><th>5XL</th><th>NOTES</th></tr>`;
-  el.innerHTML = `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:0;z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="11" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
+    ? `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>TODDLER<br><span style="font-weight:400;font-size:9px;">2T-4T</span></th><th>JUVY<br><span style="font-weight:400;font-size:9px;">S-L</span></th><th>YOUTH<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">2T-5T</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>NOTES</th></tr>`
+    : `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>XS–XL</th><th>2XL</th><th>3XL</th><th>4XL</th><th>5XL</th><th>NOTES</th></tr>`;
+  el.innerHTML = `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:0;z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="12" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
   /* PSALL-1 - 중간 모양(일부만 골랐다)은 속성으로 못 준다 */
   try{ const _a = document.getElementById('ps-all'); if(_a){ _a.checked = _psAllOn; _a.indeterminate = _psSomeOn; } }catch(e){}
   psFootUpdate();
