@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1453</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1454</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -54480,6 +54480,92 @@ function psTierOf(){
   }catch(e){ return ''; }
 }
 /* 등급 표와 지금 가격표를 줄마다 견준다. 값이 같은 줄은 아예 안 싣는다. */
+/* ══════════ PSTIER-5 · "일부러 다르게 준 값" 인정 ══════════
+   pr_config['ps_tier_ok'] 한 줄에 { 거래처열쇠: { "스타일|칸": {t,nv,ov,at,by} } }.
+   ⭐ 열쇠가 아니라 **값 세 개**(등급 t · 등급값 nv · 우리값 ov)로 맞춰 본다.
+      하나라도 달라지면 인정이 풀려 다시 묻는다 - 값이 바뀌었는데 조용히 넘어가면 안 된다. */
+const PSTOK_KEY = 'ps_tier_ok';
+let _psTierOk = null;          /* null = 아직 못 읽음 */
+let _psTokBusy = false;
+
+async function psTierOkLoad(){
+  try{
+    const r = await sbFetch('/rest/v1/pr_config?select=v&k=eq.' + encodeURIComponent(PSTOK_KEY));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    _psTierOk = (Array.isArray(j) && j[0] && j[0].v && typeof j[0].v === 'object') ? j[0].v : {};
+  }catch(e){ _psTierOk = null; }
+}
+function psTierOkKey(st, f){ return String(st) + '|' + String(f); }
+function psTierOkMine(){
+  const g = String(_psGk || '');
+  return (_psTierOk && _psTierOk[g] && typeof _psTierOk[g] === 'object') ? _psTierOk[g] : {};
+}
+/* 이 줄이 이미 「일부러 그런 것」으로 적혀 있나 - 세 값이 모두 같을 때만 */
+function psTierOkHas(st, f, lvl, nv, ov){
+  const a = psTierOkMine()[psTierOkKey(st, f)];
+  if(!a) return false;
+  const same = function(x, y){
+    if(x == null && y == null) return true;
+    if(x == null || y == null) return false;
+    return Math.round(Number(x) * 100) === Math.round(Number(y) * 100);
+  };
+  return String(a.t) === String(lvl) && same(a.nv, nv) && same(a.ov, ov);
+}
+/* ⚠ 여럿이 같이 쓰는 jsonb 한 줄 - 쓸 때마다 다시 읽어 이 거래처 칸만 합친다 */
+async function psTierOkWrite(fn){
+  if(_psTokBusy) return false;
+  _psTokBusy = true;
+  try{
+    const r = await sbFetch('/rest/v1/pr_config?select=v&k=eq.' + encodeURIComponent(PSTOK_KEY));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const cur = (Array.isArray(j) && j[0] && j[0].v && typeof j[0].v === 'object') ? j[0].v : {};
+    const g = String(_psGk || '');
+    if(!cur[g] || typeof cur[g] !== 'object') cur[g] = {};
+    fn(cur[g]);
+    if(!Object.keys(cur[g]).length) delete cur[g];
+    const w = await sbFetch('/rest/v1/pr_config?on_conflict=k', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify([{ k: PSTOK_KEY, v: cur, updated_at: new Date().toISOString() }]) });
+    if(!w.ok) throw new Error('HTTP ' + w.status);
+    const back = await w.json();
+    /* ⚠ 200 이어도 0줄일 수 있다 */
+    if(!Array.isArray(back) || back.length !== 1) throw new Error('changed ' + (back ? back.length : 0) + ' rows');
+    _psTierOk = cur;
+    _psTokBusy = false;
+    return true;
+  }catch(e){
+    _psTokBusy = false;
+    showToast('\u26A0 Could not save that: ' + (e.message || e));
+    return false;
+  }
+}
+/* 줄 하나(또는 여럿)를 「일부러 그런 것」으로 적는다 */
+async function psTierOkAdd(rows){
+  const lvl = psTierOf();
+  const who = (typeof SESS === 'object' && SESS && SESS.email) ? SESS.email : null;
+  const at = new Date().toISOString();
+  return await psTierOkWrite(function(mine){
+    rows.forEach(function(x){
+      mine[psTierOkKey(x.st, x.f)] = { t: lvl, nv: x.nv, ov: x.now, at: at, by: who };
+    });
+  });
+}
+async function psTierOkDrop(st, f){
+  return await psTierOkWrite(function(mine){ delete mine[psTierOkKey(st, f)]; });
+}
+/* 인정해 둔 줄 목록 (지금 등급 것만) */
+function psTierOkList(){
+  const lvl = psTierOf(), mine = psTierOkMine(), out = [];
+  Object.keys(mine).forEach(function(k){
+    const a = mine[k]; if(!a || String(a.t) !== String(lvl)) return;
+    const p = k.split('|');
+    out.push({ st: p[0], f: p[1], nv: a.nv, ov: a.ov, at: a.at, by: a.by });
+  });
+  out.sort(function(a, b){ return String(a.st).localeCompare(String(b.st), undefined, { numeric:true }); });
+  return out;
+}
 function psTierScan(){
   const lvl = psTierOf(); if(!lvl) return [];
   if(!_tp) return [];
@@ -54497,6 +54583,8 @@ function psTierScan(){
       const nv = num(t[f]); if(nv == null || nv <= 0) return;      /* 등급에 값이 없는 칸은 건너뛴다 */
       const ov = num(cur[f]);
       if(ov != null && ov === nv) return;                          /* 이미 같은 값 */
+      /* PSTIER-5 - 「일부러 다르게 준 것」으로 적어 둔 줄은 다시 묻지 않는다 */
+      if(psTierOkHas(st, f, lvl, nv, ov)) return;
       out.push({ st: st, desc: x.desc, f: f, now: ov, nv: nv,
                  lbl: (typeof tpSizeLbl === 'function') ? tpSizeLbl(meta, f === 'price_2t') : f });
     });
@@ -54516,9 +54604,11 @@ function psTierBadge(){
     b.title = 'Fill this price sheet from ' + name + '. Prices that are already set are NOT changed unless you tick them.';
   }else{
     /* ⭐ 등급이 있는데 바꿀 것이 없을 때 단추를 숨기면 「등급을 못 읽는 것」과 구별이 안 된다 */
-    b.textContent = '\uD83D\uDCCB ' + name + ' \u2713 all match';
+    let k = 0; try{ k = psTierOkList().length; }catch(e){ k = 0; }
+    b.textContent = '\uD83D\uDCCB ' + name + (k ? (' \u2713 ' + k + ' on purpose') : ' \u2713 all match');
     b.style.background = '#f1f5f9'; b.style.color = '#475569'; b.style.borderColor = '#cbd5e1';
-    b.title = 'This customer is on ' + name + ' and every price already matches it.';
+    b.title = k ? ('This customer is on ' + name + '. ' + k + ' price(s) are different on purpose \u2014 click to see them.')
+                : ('This customer is on ' + name + ' and every price already matches it.');
   }
 }
 function psTierAll(on){
@@ -54546,7 +54636,11 @@ async function psTierOpen(){
   if(!_tp){ showToast('Loading the tier table\u2026'); try{ await tpLoad(); }catch(e){} }
   if(!_tp){ showToast('\u26A0 Could not read the tier prices'); return; }
   let rows = []; try{ rows = psTierScan(); }catch(e){ rows = []; }
-  if(!rows.length){ showToast('\u2713 Already matches ' + (custTierLabel(lvl) || lvl)); return; }
+  if(!rows.length){
+    /* PSTIER-5 - 인정해 둔 줄이 있으면 그 목록을 보여 준다 (푸는 길) */
+    if(psTierOkList().length){ psTierOkOpen(); return; }
+    showToast('\u2713 Already matches ' + (custTierLabel(lvl) || lvl)); return;
+  }
   _pstRows = rows;
   const ex = document.getElementById('modal-pstier'); if(ex) ex.remove();
   const div = document.createElement('div');
@@ -54567,8 +54661,13 @@ async function psTierOpen(){
       + '<td style="text-align:right;font-family:Consolas,monospace;font-weight:800;color:#0f766e;">' + money(x.nv) + '</td>'
       + '<td style="text-align:right;font-family:Consolas,monospace;font-weight:800;color:' + dCol + ';">'
         + (d == null ? '' : ((d > 0 ? '+' : '\u2212') + '$' + Math.abs(d).toFixed(2))) + '</td>'
-      + '<td style="font-size:11px;color:' + (isNew ? '#94a3b8' : '#b45309') + ';font-weight:' + (isNew ? '400' : '800') + ';">'
-        + (isNew ? 'empty now' : 'has a price \u2014 check to change it') + '</td></tr>';
+      + '<td style="font-size:11px;color:' + (isNew ? '#94a3b8' : '#b45309') + ';font-weight:' + (isNew ? '400' : '800') + ';white-space:nowrap;">'
+        + (isNew ? 'empty now'
+                 : ('has a price '
+                    + '<button class="btn btn-sm" onclick="psTierOkOne(' + i + ')" style="margin-left:7px;font-size:10.5px;padding:1px 7px;'
+                    + 'background:#eef2ff;color:#3730a3;border-color:#c7d2fe;font-weight:800;" '
+                    + 'title="We set this price on purpose. Write it down and stop asking.">\u2713 On purpose</button>'))
+        + '</td></tr>';
   }).join('');
   const nNew = rows.filter(function(x){ return x.now == null; }).length;
   const nOld = rows.length - nNew;
@@ -54578,7 +54677,9 @@ async function psTierOpen(){
     + '<div style="padding:10px 16px;font-size:12px;color:#475569;border-bottom:1px solid #e2e8f0;">'
       + '<b>' + nNew + '</b> empty line' + (nNew === 1 ? ' is' : 's are') + ' ticked \u2014 those just get filled in.'
       + (nOld ? ('<br><b style="color:#b45309;">' + nOld + ' style' + (nOld === 1 ? ' already has' : 's already have')
-                 + ' a price.</b> Those are left unticked on purpose \u2014 look at the numbers and tick only what you want changed.') : '')
+                 + ' a price.</b> Those are left unticked on purpose \u2014 look at the numbers and tick only what you want changed.'
+                 + '<br><span style="color:#3730a3;">If a price is different <b>on purpose</b>, press <b>\u2713 On purpose</b> on that line '
+                 + '(or <b>Keep all</b> below) and this window will stop asking about it.</span>') : '')
     + '</div>'
     + '<div style="padding:7px 16px;display:flex;gap:7px;align-items:center;border-bottom:1px solid #e2e8f0;">'
       + '<button class="btn btn-sm" onclick="psTierOnlyEmpty()">Only the empty ones</button>'
@@ -54591,12 +54692,80 @@ async function psTierOpen(){
       + '<tbody>' + body + '</tbody></table></div>'
     + '<div style="padding:10px 16px;display:flex;gap:8px;align-items:center;border-top:1px solid #e2e8f0;">'
       + '<span id="pst-msg" style="font-size:12px;font-weight:700;color:#475569;"></span>'
-      + '<button class="btn btn-sm" style="margin-left:auto;" onclick="document.getElementById(\'modal-pstier\').remove()">Cancel</button>'
+      + (nOld ? ('<button class="btn btn-sm" style="margin-left:auto;background:#eef2ff;color:#3730a3;border-color:#c7d2fe;font-weight:800;"'
+                 + ' onclick="psTierOkAll()" title="All of these were set on purpose. Write them down and stop asking.">'
+                 + '\u2713 Keep all ' + nOld + ' as they are</button>') : '')
+      + '<button class="btn btn-sm"' + (nOld ? '' : ' style="margin-left:auto;"') + ' onclick="document.getElementById(\'modal-pstier\').remove()">Cancel</button>'
       + '<button class="btn btn-sm" id="pst-go" style="background:#065f46;color:#fff;border-color:#065f46;font-weight:800;" onclick="psTierApply()">\u2713 Put the ticked prices in</button>'
     + '</div></div>';
   document.body.appendChild(div);
   if(typeof initModalDrag === 'function') initModalDrag(div);
   psTierSum();
+}
+/* 줄 하나를 인정한다 */
+async function psTierOkOne(i){
+  const x = _pstRows[i]; if(!x) return;
+  if(await psTierOkAdd([x])){
+    showToast('\u2713 ' + x.st + ' kept as it is');
+    const el = document.getElementById('modal-pstier'); if(el) el.remove();
+    try{ psTierBadge(); }catch(e){}
+    try{ await psTierOpen(); }catch(e){}      /* 남은 줄로 다시 그린다 */
+  }
+}
+/* 값이 있는 줄 전부를 인정한다 (체크한 것은 건드리지 않는다) */
+async function psTierOkAll(){
+  const rows = _pstRows.filter(function(x){ return x.now != null; });
+  if(!rows.length) return;
+  if(!confirm('\u2713 Keep ' + rows.length + ' price' + (rows.length === 1 ? '' : 's')
+      + ' as they are for ' + _psCust + '?\n\nNothing is changed \u2014 this window just stops asking about them.')) return;
+  if(await psTierOkAdd(rows)){
+    showToast('\u2713 ' + rows.length + ' kept as they are');
+    const el = document.getElementById('modal-pstier'); if(el) el.remove();
+    try{ psTierBadge(); }catch(e){}
+    try{ await psTierOpen(); }catch(e){}
+  }
+}
+async function psTierOkUndo(st, f){
+  if(await psTierOkDrop(st, f)){
+    const el = document.getElementById('modal-pstok'); if(el) el.remove();
+    try{ psTierBadge(); }catch(e){}
+    try{ await psTierOpen(); }catch(e){}
+  }
+}
+/* 인정해 둔 줄을 보여 주는 작은 창 - 푸는 길이 없으면 안 된다 */
+function psTierOkOpen(){
+  const rows = psTierOkList();
+  const lvl = psTierOf(), name = custTierLabel(lvl) || lvl;
+  const ex = document.getElementById('modal-pstok'); if(ex) ex.remove();
+  const div = document.createElement('div');
+  div.id = 'modal-pstok';
+  div.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:141;display:flex;align-items:center;justify-content:center;';
+  const money = function(v){ return v == null ? '\u2014' : ('$' + Number(v).toFixed(2)); };
+  const body = rows.map(function(x){
+    return '<tr><td style="font-family:Consolas,monospace;font-weight:800;">' + esc(x.st) + '</td>'
+      + '<td style="font-size:11px;color:#64748b;">' + esc((typeof PSH_LBL === 'object' && PSH_LBL[x.f]) || x.f) + '</td>'
+      + '<td style="text-align:right;font-family:Consolas,monospace;font-weight:800;">' + money(x.ov) + '</td>'
+      + '<td style="text-align:right;font-family:Consolas,monospace;color:#0f766e;">' + money(x.nv) + '</td>'
+      + '<td style="font-size:11px;color:#94a3b8;">' + esc(String(x.at || '').slice(0, 10))
+        + (x.by ? (' \u00b7 ' + esc(String(x.by).split('@')[0])) : '') + '</td>'
+      + '<td style="text-align:center;"><button class="btn btn-sm" style="font-size:10.5px;padding:1px 7px;"'
+        + ' onclick="psTierOkUndo(\'' + esc(x.st) + '\',\'' + esc(x.f) + '\')"'
+        + ' title="Ask me about this one again">\u2715 undo</button></td></tr>';
+  }).join('');
+  div.innerHTML = '<div style="background:#fff;border-radius:12px;width:720px;max-width:95vw;max-height:85vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">'
+    + '<div style="background:#0f2a4a;color:#fff;padding:11px 16px;font-weight:800;">\u2713 Kept on purpose \u2014 ' + esc(_psCust) + '</div>'
+    + '<div style="padding:10px 16px;font-size:12px;color:#475569;border-bottom:1px solid #e2e8f0;">'
+      + 'These prices are different from <b>' + esc(name) + '</b> and we decided that on purpose, '
+      + 'so the fill window does not ask about them. Press <b>\u2715 undo</b> to be asked again.</div>'
+    + '<div style="overflow-y:auto;flex:1;padding:0 16px;"><table class="etbl" style="font-size:12px;">'
+      + '<thead style="position:sticky;top:0;z-index:2;"><tr><th>STYLE</th><th class="tl">FIELD</th>'
+      + '<th>OURS</th><th>' + esc(name) + '</th><th class="tl">WHEN</th><th></th></tr></thead>'
+      + '<tbody>' + (body || '<tr><td colspan="6" class="muted" style="padding:12px;">Nothing yet</td></tr>') + '</tbody></table></div>'
+    + '<div style="padding:10px 16px;display:flex;border-top:1px solid #e2e8f0;">'
+      + '<button class="btn btn-sm" style="margin-left:auto;" onclick="document.getElementById(\'modal-pstok\').remove()">Close</button>'
+    + '</div></div>';
+  document.body.appendChild(div);
+  if(typeof initModalDrag === 'function') initModalDrag(div);
 }
 async function psTierApply(){
   const pick = [];
@@ -54944,6 +55113,7 @@ async function openCustPrices(cust){
   document.body.appendChild(div);
   initModalDrag(div);
   await psOrdLoad();                 /* PSORDER-1 - 줄 차례 */
+  await psTierOkLoad();              /* PSTIER-5 - 일부러 다르게 준 값 */
   const ps = await loadImsPricesFor(_psCust);
   const lk = document.getElementById('ps-imslink');
   if(ps){
