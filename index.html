@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1456</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1457</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -43032,6 +43032,63 @@ function tpDoneCountSync(){
   for(let i = 0; i < list.length; i++){ if(list[i].getAttribute('data-on') === '1') n++; }
   el.textContent = String(n);
 }
+/* TPDONE-2 - 지금 **화면에 보이는** 줄의 열쇠를 모은다 (세는 곳과 같은 .tpd-cell 을 쓴다) */
+function tpDoneShownKeys(){
+  const list = document.getElementsByClassName('tpd-cell'), out = [];
+  for(let i = 0; i < list.length; i++){
+    const id = String(list[i].id || '');
+    if(id.indexOf('tpd-') !== 0) continue;
+    const rest = id.slice(4);
+    const kid = /-K$/.test(rest);
+    out.push({ sty: kid ? rest.slice(0, -2) : rest, kid: kid });
+  }
+  return out;
+}
+/* 머리줄의 all / clear */
+async function tpDoneSetAll(on){
+  if(_tpDone === null){ showToast('\u26A0 The done marks could not be read'); return; }
+  const shown = tpDoneShownKeys();
+  const todo = shown.filter(function(x){ return tpDoneIs(x.sty, x.kid) !== !!on; });
+  if(!todo.length){ showToast(on ? '\u2713 Every line here is already marked' : '\u2713 Nothing here is marked'); return; }
+  if(!confirm((on ? '\u2714 Mark ' : '\u2715 Clear the \u2714 mark on ')
+      + todo.length + ' line' + (todo.length === 1 ? '' : 's') + ' on this screen?\n\n'
+      + 'This only changes the mark \u2014 no price is changed.')) return;
+  ccMark('saving');
+  /* ⚠ 여럿이 같이 쓰는 jsonb 한 줄 - 다시 읽어 합친다. 147번 쓰지 않고 한 번에 쓴다 */
+  let cur = {};
+  try{
+    const r = await sbFetch('/rest/v1/pr_config?select=v&k=eq.' + encodeURIComponent(TPD_KEY));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    cur = (Array.isArray(j) && j[0] && j[0].v && typeof j[0].v === 'object') ? j[0].v : {};
+  }catch(e){
+    ccMark('dirty'); try{ showToast('Could not read the done marks \u2014 nothing was changed.'); }catch(_){}
+    return;
+  }
+  const at = new Date().toISOString();
+  const who = (typeof SESS === 'object' && SESS && SESS.email) ? SESS.email : null;
+  todo.forEach(function(x){
+    const k = tpDoneKey(x.sty, x.kid);
+    if(on) cur[k] = { at: at, by: who }; else delete cur[k];
+  });
+  try{
+    const w = await sbFetch('/rest/v1/pr_config?on_conflict=k', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify([{ k: TPD_KEY, v: cur, updated_at: at }]) });
+    if(!w.ok) throw new Error('HTTP ' + w.status);
+    const j = await w.json();
+    /* \u26A0 200 이어도 0줄일 수 있다 */
+    if(!Array.isArray(j) || j.length !== 1) throw new Error('changed ' + (j ? j.length : 0) + ' rows');
+    _tpDone = cur;
+    shown.forEach(function(x){ tpDoneCellSync(x.sty, x.kid); });
+    tpDoneCountSync();
+    ccMark('ok');
+    showToast((on ? '\u2714 ' : '\u2715 ') + todo.length + ' line' + (todo.length === 1 ? '' : 's')
+      + (on ? ' marked done' : ' cleared'));
+  }catch(e){
+    ccMark('dirty'); try{ showToast('Could not save: ' + e.message); }catch(_){}
+  }
+}
 async function tpDoneToggle(sty, kidRow){
   const key = tpDoneKey(sty, kidRow);
   ccMark('saving');
@@ -43150,7 +43207,13 @@ function tpBodyHtml(filter){
     h += '<th' + (p[0] === 'best' ? ' style="background:#047857;color:#fff;"' : '') + '>' + p[1] + '</th>';
   });
   h += '<th title="Best price over cost">Margin</th>'
-     + '<th title="Tick it when this line\u2019s prices are final">\u2714 Done</th></tr>';
+     + '<th title="Tick it when this line\u2019s prices are final" style="white-space:nowrap;">\u2714 Done'
+       + '<div style="margin-top:2px;font-weight:400;">'
+       + '<a href="javascript:void(0)" onclick="tpDoneSetAll(true)" title="Mark every line on this screen"'
+         + ' style="color:#a7f3d0;font-size:9.5px;text-decoration:none;">all</a>'
+       + '<span style="color:#64748b;font-size:9.5px;"> | </span>'
+       + '<a href="javascript:void(0)" onclick="tpDoneSetAll(false)" title="Clear the mark on every line on this screen"'
+         + ' style="color:#fecaca;font-size:9.5px;text-decoration:none;">clear</a></div></th></tr>';
   /* PSTIER-7 - 가격표에서 정한 차례대로. 차례에 없는 스타일은 뒤에 번호순.
      빈 줄(그룹 구분)도 같이 보인다 - 찾는 글자가 있을 때는 화면이 일부라 안 그린다. */
   const _tpById = {}; rows.forEach(function(r){ _tpById[String(r.style_number).trim()] = r; });
