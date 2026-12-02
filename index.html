@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1454</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1455</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -42828,9 +42828,28 @@ function tpBodyHtml(filter){
   });
   h += '<th title="Best price over cost">Margin</th>'
      + '<th title="Tick it when this line\u2019s prices are final">\u2714 Done</th></tr>';
-  rows.forEach(function(r){
+  /* PSTIER-7 - 가격표에서 정한 차례대로. 차례에 없는 스타일은 뒤에 번호순.
+     빈 줄(그룹 구분)도 같이 보인다 - 찾는 글자가 있을 때는 화면이 일부라 안 그린다. */
+  const _tpById = {}; rows.forEach(function(r){ _tpById[String(r.style_number).trim()] = r; });
+  const _tpCols = TP_LEVELS.length + 6;        /* Style·Desc·Sizes·Cost + 등급들 + Margin·Done */
+  const _tpDrawn = {};
+  const _tpOne = function(r){
     h += tpRowHtml(r, false);
     if(tpIsKid(r)) h += tpRowHtml(r, true);
+  };
+  psSheetOrder().forEach(function(k){
+    if(psIsGap(k)){
+      if(!f) h += '<tr><td colspan="' + _tpCols + '" style="padding:0;height:13px;background:#f8fafc;'
+                 + 'border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;"></td></tr>';
+      return;
+    }
+    const r = _tpById[k];
+    if(r && !_tpDrawn[k]){ _tpDrawn[k] = 1; _tpOne(r); }
+  });
+  rows.forEach(function(r){
+    const k = String(r.style_number).trim();
+    if(_tpDrawn[k]) return;
+    _tpDrawn[k] = 1; _tpOne(r);
   });
   h += '</table>';
   return h;
@@ -43481,6 +43500,7 @@ async function costOpen(){
   await ccOffLoad();                    /* SIZEOFF-1 */
   await tpLoad();                       /* TIERPRICE-1 */
   await tpDoneLoad();                   /* TPDONE-1 */
+  await psOrdLoad();                    /* PSTIER-7 - 가격표에서 정한 줄 차례 */
   /* 🔴🔴 WTSAFE-1 - 이것을 안 읽으면 Lbs/box 칸이 전부 빈 채로 보이고,
      거기에 치면 저장이 남의 줄을 지웠다 (2026-11-12 사고). */
   await bxWtLoad();
@@ -54424,6 +54444,42 @@ function psOrderWalk(fn){
   });
 }
 /* 지금 열린 거래처의 지난 오더를 훑어 **제안 목록**을 만든다. 아무것도 안 쓴다. */
+/* PSTIER-6 - 가격표에서 손으로 정한 차례(PSORDER-1)를 **번호: 스타일** 지도로 만든다.
+   ⭐ 차례를 정하는 곳은 여기 한 군데다 - 창마다 따로 정하면 반드시 어긋난다.
+   ⚠ 차례를 아직 못 읽었으면 psOrdFull 이 번호순을 돌려주므로 전과 똑같이 나온다. */
+function psSheetOrder(){
+  const out = [], seen = {};
+  try{
+    ['adult', 'kids'].forEach(function(tab){
+      psOrdFull(tab).forEach(function(k){ if(!seen[k]){ seen[k] = 1; out.push(k); } });
+    });
+  }catch(e){}
+  return out;
+}
+function psSheetRank(){
+  const rank = {};
+  let n = 0;
+  psSheetOrder().forEach(function(k){
+    if(psIsGap(k)) return;                          /* 빈 줄은 차례에 안 센다 */
+    if(rank[k] === undefined) rank[k] = ++n;
+  });
+  return rank;
+}
+/* 그 차례대로 줄을 세운다. 차례에 없는 스타일은 뒤에 번호순.
+   같은 스타일에 칸이 둘이면 기본가를 먼저 (psSet 이 base_price 를 바꾸면 큰사이즈가 지워진다) */
+function psSheetSort(rows){
+  const rank = psSheetRank();
+  return rows.slice().sort(function(a, b){
+    const ra = (rank[a.st] == null) ? 1e9 : rank[a.st];
+    const rb = (rank[b.st] == null) ? 1e9 : rank[b.st];
+    if(ra !== rb) return ra - rb;
+    if(ra === 1e9 && rb === 1e9){
+      const c = String(a.st).localeCompare(String(b.st), undefined, { numeric:true });
+      if(c) return c;
+    }
+    return (a.f === 'base_price' ? 0 : 1) - (b.f === 'base_price' ? 0 : 1);
+  });
+}
 function psHistScan(){
   const ps = _imsPS[_psGk];
   if(!ps || !_psGk || !Array.isArray(savedCache)) return [];
@@ -54450,13 +54506,15 @@ function psHistScan(){
   /* 2XL~5XL 이 **기본가 + 표준 할증** 과 같으면 빼 버린다 - 적어 두면 사다리가 안 따라온다 */
   const baseOf = {};
   out.forEach(function(x){ if(x.f === 'base_price') baseOf[x.st] = x.p; });
-  return out.filter(function(x){
+  const keep = out.filter(function(x){
     if(['price_2xl','price_3xl','price_4xl','price_5xl'].indexOf(x.f) < 0) return true;
     let b = baseOf[x.st];
     if(b == null){ const row = ps.rows[x.st]; b = row ? pshNum(row.base_price) : null; }
     if(b == null || !(b > 0)) return true;
     return Math.abs(x.p - (b + psUp(x.f.replace('price_','').toUpperCase()))) >= 0.005;
-  }).sort(function(a,b){ return a.st.localeCompare(b.st, undefined, {numeric:true}); });
+  });
+  /* PSTIER-6 - 가격표에서 정한 차례로 */
+  return psSheetSort(keep);
 }
 function psHistBadge(){
   const b = document.getElementById('ps-hist-btn'); if(!b) return;
@@ -54589,7 +54647,8 @@ function psTierScan(){
                  lbl: (typeof tpSizeLbl === 'function') ? tpSizeLbl(meta, f === 'price_2t') : f });
     });
   });
-  return out;
+  /* PSTIER-6 - 가격표에서 정한 차례로 */
+  return psSheetSort(out);
 }
 function psTierBadge(){
   const b = document.getElementById('ps-tier-btn'); if(!b) return;
