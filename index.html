@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1458</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1459</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -55093,15 +55093,57 @@ function psTierOnlyEmpty(){
   _pstRows.forEach(function(x, i){ const c = document.getElementById('pst-' + i); if(c) c.checked = (x.now == null); });
   psTierSum();
 }
+/* ══════ PSTEDIT-1 · 창에서 값을 직접 치기 ══════
+   x.use 가 들어가면 그 값이 들어간다. 비어 있으면 등급값(x.nv).
+   판정은 psTierUse 한 군데다 - 줄 술, 물어보는 글, 저장이 다 이걸 쓴다. */
+function psTierUse(x){ return (x && x.use != null) ? x.use : (x ? x.nv : null); }
+function psTierRowSync(i){
+  const x = _pstRows[i]; if(!x) return;
+  const v = psTierUse(x), mine = (x.use != null);
+  const inp = document.getElementById('pste-' + i);
+  if(inp){
+    inp.style.background = mine ? '#fffbeb' : '';
+    inp.style.borderColor = mine ? '#fcd34d' : '';
+    inp.style.color = mine ? '#b45309' : '#0f766e';
+  }
+  const d = document.getElementById('pstd-' + i);
+  if(d){
+    const dv = (x.now == null) ? null : Math.round((v - x.now) * 100) / 100;
+    d.style.color = (dv == null) ? '#94a3b8' : (dv > 0 ? '#15803d' : '#b91c1c');
+    d.innerHTML = (dv == null) ? '' : ((dv > 0 ? '+' : '\u2212') + '$' + Math.abs(dv).toFixed(2));
+  }
+}
+function psTierEdit(i, el){
+  const x = _pstRows[i]; if(!x || !el) return;
+  const txt = String(el.value == null ? '' : el.value).trim();
+  if(txt === ''){ x.use = null; }
+  else{
+    const n = Number(txt);
+    if(!isFinite(n) || n <= 0){
+      el.value = Number(psTierUse(x)).toFixed(2);
+      try{ showToast('\u26a0 That is not a price'); }catch(e){}
+      return;
+    }
+    const v = Math.round(n * 100) / 100;
+    x.use = (v === x.nv) ? null : v;
+  }
+  el.value = Number(psTierUse(x)).toFixed(2);
+  psTierRowSync(i);
+  /* 직접 친 줄은 켜 준다 - 치고나서 체크를 까먹으면 안 들어간다 */
+  if(x.use != null){ const c = document.getElementById('pst-' + i); if(c && !c.checked) c.checked = true; }
+  psTierSum();
+}
 function psTierSum(){
   const el = document.getElementById('pst-msg'); if(!el) return;
-  let fill = 0, chg = 0;
+  let fill = 0, chg = 0, mine = 0;
   _pstRows.forEach(function(x, i){
     const c = document.getElementById('pst-' + i); if(!c || !c.checked) return;
     if(x.now == null) fill++; else chg++;
+    if(x.use != null) mine++;                       /* PSTEDIT-1 */
   });
   el.innerHTML = fill + ' empty line' + (fill === 1 ? '' : 's') + ' will be filled'
     + (chg ? (' \u00b7 <b style="color:#b45309;">' + chg + ' existing price' + (chg === 1 ? '' : 's') + ' will be CHANGED</b>') : '')
+    + (mine ? (' \u00b7 <b style="color:#0f766e;">' + mine + ' price' + (mine === 1 ? '' : 's') + ' you typed yourself</b>') : '')
     + (!fill && !chg ? ' \u2014 nothing is checked' : '');
 }
 async function psTierOpen(){
@@ -55132,8 +55174,13 @@ async function psTierOpen(){
       + '<td class="tl" style="font-size:11.5px;color:#64748b;max-width:240px;">' + esc(x.desc || '') + '</td>'
       + '<td style="font-size:11px;font-weight:700;color:#1d4ed8;">' + esc(x.lbl) + '</td>'
       + '<td style="text-align:right;font-family:Consolas,monospace;' + (isNew ? 'color:#cbd5e1;' : 'font-weight:800;') + '">' + money(x.now) + '</td>'
-      + '<td style="text-align:right;font-family:Consolas,monospace;font-weight:800;color:#0f766e;">' + money(x.nv) + '</td>'
-      + '<td style="text-align:right;font-family:Consolas,monospace;font-weight:800;color:' + dCol + ';">'
+      /* PSTEDIT-1 - 값을 직접 쳐 넣을 수 있다. 빈 칸으로 두면 등급값으로 돌아간다. */
+      + '<td style="text-align:right;"><input id="pste-' + i + '" class="fi num" type="text" inputmode="decimal"'
+        + ' value="' + Number(x.nv).toFixed(2) + '" onchange="psTierEdit(' + i + ',this)"'
+        + ' title="This is the ' + esc(custTierLabel(lvl) || lvl) + ' price. Type over it to put a different price in."'
+        + ' style="width:76px;text-align:right;font-family:Consolas,monospace;font-weight:800;color:#0f766e;'
+        + 'font-size:12px;padding:2px 5px;"></td>'
+      + '<td id="pstd-' + i + '" style="text-align:right;font-family:Consolas,monospace;font-weight:800;color:' + dCol + ';">'
         + (d == null ? '' : ((d > 0 ? '+' : '\u2212') + '$' + Math.abs(d).toFixed(2))) + '</td>'
       + '<td style="font-size:11px;color:' + (isNew ? '#94a3b8' : '#b45309') + ';font-weight:' + (isNew ? '400' : '800') + ';white-space:nowrap;">'
         + (isNew ? 'empty now'
@@ -55150,6 +55197,7 @@ async function psTierOpen(){
       + esc(custTierLabel(lvl) || lvl) + ' \u2014 ' + esc(_psCust) + '</div>'
     + '<div style="padding:10px 16px;font-size:12px;color:#475569;border-bottom:1px solid #e2e8f0;">'
       + '<b>' + nNew + '</b> empty line' + (nNew === 1 ? ' is' : 's are') + ' ticked \u2014 those just get filled in.'
+      + '<br><span style="color:#0f766e;">You can <b>type your own price</b> over the number in the <b>' + esc(custTierLabel(lvl) || lvl) + '</b> box \u2014 that line is then ticked for you.</span>'
       + (nOld ? ('<br><b style="color:#b45309;">' + nOld + ' style' + (nOld === 1 ? ' already has' : 's already have')
                  + ' a price.</b> Those are left unticked on purpose \u2014 look at the numbers and tick only what you want changed.'
                  + '<br><span style="color:#3730a3;">If a price is different <b>on purpose</b>, press <b>\u2713 On purpose</b> on that line '
@@ -55161,8 +55209,10 @@ async function psTierOpen(){
       + '<button class="btn btn-sm" onclick="psTierAll(false)">Tick none</button></div>'
     + '<div style="overflow-y:auto;flex:1;padding:0 16px;"><table class="etbl" style="font-size:12px;">'
       + '<thead style="position:sticky;top:0;z-index:2;"><tr><th style="width:36px;"></th>'
-      + '<th>STYLE</th><th class="tl">DESCRIPTION</th><th>SIZE</th><th>NOW</th><th>'
-      + esc(custTierLabel(lvl) || lvl) + '</th><th>DIFF</th><th class="tl"></th></tr></thead>'
+      + '<th>STYLE</th><th class="tl">DESCRIPTION</th><th>SIZE</th><th>NOW</th><th style="white-space:nowrap;">'
+      + esc(custTierLabel(lvl) || lvl)
+      + '<div style="font-weight:400;font-size:9.5px;color:#a7f3d0;margin-top:1px;">type over it</div>'
+      + '</th><th>DIFF</th><th class="tl"></th></tr></thead>'
       + '<tbody>' + body + '</tbody></table></div>'
     + '<div style="padding:10px 16px;display:flex;gap:8px;align-items:center;border-top:1px solid #e2e8f0;">'
       + '<span id="pst-msg" style="font-size:12px;font-weight:700;color:#475569;"></span>'
@@ -55248,7 +55298,7 @@ async function psTierApply(){
   const chg = pick.filter(function(x){ return x.now != null; });
   if(chg.length && !confirm('\u26A0 ' + chg.length + ' price' + (chg.length === 1 ? '' : 's')
       + ' that ' + (chg.length === 1 ? 'is' : 'are') + ' already set will be CHANGED for ' + _psCust + '.\n\n'
-      + chg.slice(0, 6).map(function(x){ return '   ' + x.st + ' ' + x.lbl + '  $' + Number(x.now).toFixed(2) + ' \u2192 $' + Number(x.nv).toFixed(2); }).join('\n')
+      + chg.slice(0, 6).map(function(x){ return '   ' + x.st + ' ' + x.lbl + '  $' + Number(x.now).toFixed(2) + ' \u2192 $' + Number(psTierUse(x)).toFixed(2) + (x.use != null ? '  (yours)' : ''); }).join('\n')
       + (chg.length > 6 ? ('\n   \u2026 and ' + (chg.length - 6) + ' more') : '')
       + '\n\nGo ahead?')) return;
   /* ⚠ 기본가를 **먼저** - psSet 은 base_price 를 바꾸면 2XL~5XL 덮어쓰기를 지운다 */
@@ -55256,11 +55306,19 @@ async function psTierApply(){
   const go = document.getElementById('pst-go');
   if(go){ go.disabled = true; go.textContent = 'Working\u2026'; }
   let ok = 0, bad = 0;
+  const mine = [];                                   /* PSTEDIT-1 - 직접 친 것들 */
   for(const x of pick){
-    try{ await psSet(x.st, x.f, x.nv); ok++; }catch(e){ bad++; }
+    try{ await psSet(x.st, x.f, psTierUse(x)); ok++; if(x.use != null) mine.push(x); }catch(e){ bad++; }
+  }
+  /* PSTEDIT-1 - 직접 친 값은 등급과 다르니, 「일부러 그런 것」으로 적어 둔다.
+     안 그러면 다음에 열 때 방금 친 값을 다시 묻는다. */
+  if(mine.length){
+    try{ await psTierOkAdd(mine.map(function(x){
+      return { st: x.st, f: x.f, nv: x.nv, now: psTierUse(x) }; })); }catch(e){}
   }
   const el = document.getElementById('modal-pstier'); if(el) el.remove();
-  showToast('\uD83D\uDCCB ' + ok + ' price' + (ok === 1 ? '' : 's') + ' set from the tier'
+  showToast('\uD83D\uDCCB ' + ok + ' price' + (ok === 1 ? '' : 's') + ' set'
+    + (mine.length ? (' \u00b7 ' + mine.length + ' you typed') : '')
     + (bad ? (' \u00b7 ' + bad + ' failed') : ''));
   try{ renderPsSheet(); }catch(e){}
   try{ psTierBadge(); }catch(e){}
