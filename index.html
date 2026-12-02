@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1455</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1456</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -42480,6 +42480,319 @@ async function tpSheetPdf(){
   await downloadPdfHtml(doc.html, 'PACIFICSPORTS-' + lvl.toUpperCase() + '-PRICESHEET.pdf',
                         btn || null, null, 'Volume Pricing Available');
 }
+/* ══════════ TIERPUSH-1 · 한 등급을 그 등급 거래처 전부에 적용 ══════════
+   ⚠⚠ 이 창은 **누르기 전에는 한 글자도 안 쓴다.**
+      ① 「일부러 그렇게 둔 것」(PSTIER-5)은 절대 안 건드린다 - 세어서 보여만 준다
+      ② 바뀌는 것을 전부 보여 주고 거래처마다 켜고 끌 수 있다
+      ③ **이미 값이 있는 줄 덮어쓰기는 따로 켜야 한다** (기본 꺼짐)
+      ④ 쓰기 전에 되돌릴 자료를 pr_config 에 통째로 백업한다 */
+let _tpushLvl = '', _tpushData = null, _tpushBusy = false;
+
+/* 그 등급이 적힌 거래처들 (가격표 한 장을 같이 쓰는 묶음은 하나로) */
+async function tpushCustomers(lvl){
+  const r = await sbFetch('/rest/v1/pr_customers?select=k,data&limit=500');
+  if(!r.ok) throw new Error('customers HTTP ' + r.status);
+  const seen = {}, out = [];
+  (await r.json()).forEach(function(x){
+    const d = x.data || {};
+    if(String(d.priceTier || '') !== String(lvl)) return;
+    const id = String(d.imsId || '');
+    if(!id || seen[id]) return;
+    seen[id] = 1;
+    const nm = String(d.name || x.k);
+    out.push({ id: id, name: nm, gk: custKey(custGroupName(nm)) });
+  });
+  out.sort(function(a, b){ return a.name.localeCompare(b.name); });
+  return out;
+}
+/* 그 거래처들의 가격표 줄 전부 */
+async function tpushPrices(ids){
+  const by = {};
+  for(let i = 0; i < ids.length; i += 20){
+    const part = ids.slice(i, i + 20);
+    const r = await sbFetch('/rest/v1/customer_prices?select=id,customer_id,style_number,base_price,price_2t,'
+      + 'price_youth,price_juvy,price_toddler,price_2xl,price_3xl,price_4xl,price_5xl'
+      + '&customer_id=in.(' + part.join(',') + ')&limit=5000');
+    if(!r.ok) throw new Error('prices HTTP ' + r.status);
+    (await r.json()).forEach(function(p){
+      const c = String(p.customer_id);
+      if(!by[c]) by[c] = {};
+      by[c][String(p.style_number).trim()] = p;
+    });
+  }
+  return by;
+}
+/* 무엇이 바뀌는지 센다 - 아무것도 안 쓴다 */
+async function tpushScan(lvl){
+  if(!_tp) throw new Error('the tier table is not loaded');
+  const custs = await tpushCustomers(lvl);
+  if(!custs.length) return { lvl: lvl, custs: [], rows: [], kept: 0 };
+  const byCust = await tpushPrices(custs.map(function(c){ return c.id; }));
+  const num = function(v){ return (v == null || v === '' || isNaN(parseFloat(v))) ? null : Math.round(parseFloat(v) * 100) / 100; };
+  const rows = [];
+  let kept = 0;
+  custs.forEach(function(c){
+    c.nNew = 0; c.nChg = 0; c.nKept = 0;
+    (_costRows || []).forEach(function(r){
+      const st = String(r.style_number).trim();
+      const t = (_tp[st] || {})[lvl]; if(!t) return;
+      const meta = { category: r.category };
+      tpTierFieldsOf(meta).forEach(function(f){
+        const nv = num(t[f]); if(nv == null || nv <= 0) return;      /* 등급에 값이 없는 칸 */
+        const cur = (byCust[c.id] || {})[st] || null;
+        const ov = cur ? num(cur[f]) : null;
+        if(ov != null && ov === nv) return;                          /* 이미 같다 */
+        /* ⭐ 「일부러 그렇게 둔 것」은 건드리지 않는다 */
+        if(psTierOkHasFor(c.gk, st, f, lvl, nv, ov)){ kept++; c.nKept++; return; }
+        if(ov == null) c.nNew++; else c.nChg++;
+        rows.push({ cid: c.id, cname: c.name, st: st, f: f, now: ov, nv: nv,
+                    desc: String(r.description || ''), rid: cur ? cur.id : null,
+                    lbl: (typeof tpSizeLbl === 'function') ? tpSizeLbl(meta, f === 'price_2t') : f,
+                    big: cur ? ['price_2xl','price_3xl','price_4xl','price_5xl'].some(function(k){ return num(cur[k]) != null; }) : false });
+      });
+    });
+  });
+  return { lvl: lvl, custs: custs, rows: psSheetSort(rows), kept: kept };
+}
+/* 지금 고른 것으로 실제로 쓸 줄만 추린다 */
+function tpushPicked(){
+  if(!_tpushData) return [];
+  const over = !!(document.getElementById('tpush-over') || {}).checked;
+  const on = {};
+  _tpushData.custs.forEach(function(c, i){
+    const b = document.getElementById('tpush-c-' + i);
+    if(!b || b.checked) on[c.id] = 1;
+  });
+  return _tpushData.rows.filter(function(x){
+    if(!on[x.cid]) return false;
+    if(x.now != null && !over) return false;      /* 값이 있는 줄은 따로 켜야 한다 */
+    return true;
+  });
+}
+function tpushSum(){
+  const el = document.getElementById('tpush-sum'); if(!el) return;
+  const pick = tpushPicked();
+  const nNew = pick.filter(function(x){ return x.now == null; }).length;
+  const nChg = pick.length - nNew;
+  const cs = {}; pick.forEach(function(x){ cs[x.cid] = 1; });
+  el.innerHTML = '<b>' + nNew + '</b> empty cell' + (nNew === 1 ? '' : 's') + ' will be filled'
+    + (nChg ? (' &nbsp;·&nbsp; <b style="color:#b91c1c;">' + nChg + ' price'
+               + (nChg === 1 ? '' : 's') + ' already set will be CHANGED</b>') : '')
+    + ' &nbsp;·&nbsp; ' + Object.keys(cs).length + ' customer(s)'
+    + (_tpushData && _tpushData.kept ? (' &nbsp;·&nbsp; <span style="color:#3730a3;font-weight:800;">'
+        + _tpushData.kept + ' kept on purpose — not touched</span>') : '');
+  const go = document.getElementById('tpush-go');
+  if(go) go.disabled = !pick.length;
+}
+function tpushAll(on){
+  if(!_tpushData) return;
+  _tpushData.custs.forEach(function(c, i){ const b = document.getElementById('tpush-c-' + i); if(b) b.checked = !!on; });
+  tpushSum();
+}
+function tpushOpen(){
+  const ex = document.getElementById('modal-tpush'); if(ex) ex.remove();
+  _tpushData = null;
+  const div = document.createElement('div');
+  div.id = 'modal-tpush';
+  div.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10050;display:flex;align-items:center;justify-content:center;';
+  const sel = TP_LEVELS.map(function(p){
+    return '<option value="' + p[0] + '"' + (p[0] === tpSheetLevel() ? ' selected' : '') + '>' + p[1] + '</option>';
+  }).join('');
+  div.innerHTML = '<div style="background:#fff;border-radius:12px;width:1000px;max-width:96vw;max-height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">'
+    + '<div style="background:#0f2a4a;color:#fff;padding:11px 16px;font-weight:800;">📤 Apply a tier to its customers</div>'
+    + '<div style="padding:10px 16px;font-size:12.5px;color:#475569;border-bottom:1px solid #e2e8f0;">'
+      + 'This writes the tier price into the price sheet of every customer set to that tier. '
+      + '<b style="color:#3730a3;">Prices you marked ✓ On purpose are never touched.</b><br>'
+      + 'Nothing is written until you press the green button, and the old values are backed up first.</div>'
+    + '<div style="padding:9px 16px;display:flex;gap:9px;align-items:center;border-bottom:1px solid #e2e8f0;">'
+      + '<b style="font-size:12px;">Tier</b>'
+      + '<select id="tpush-lvl" style="font-size:12px;padding:3px 7px;border-radius:6px;border:1px solid var(--border);">' + sel + '</select>'
+      + '<button class="btn btn-sm" id="tpush-scan" onclick="tpushCheck()" style="font-weight:800;">Check what would change</button>'
+      + '<span id="tpush-msg" style="font-size:12px;color:#64748b;"></span></div>'
+    + '<div id="tpush-body" style="overflow-y:auto;flex:1;padding:10px 16px;">'
+      + '<div class="muted" style="padding:10px;">Pick a tier and press <b>Check what would change</b>.</div></div>'
+    + '<div style="padding:10px 16px;border-top:1px solid #e2e8f0;">'
+      + '<div id="tpush-sum" style="font-size:12.5px;color:#374151;margin-bottom:7px;"></div>'
+      + '<div style="display:flex;gap:8px;align-items:center;">'
+      + '<label style="font-size:12px;font-weight:800;color:#b45309;display:none;" id="tpush-over-l">'
+        + '<input type="checkbox" id="tpush-over" onchange="tpushSum()" style="width:14px;height:14px;"> '
+        + 'Also change prices that are already set</label>'
+      + '<button class="btn btn-sm" style="margin-left:auto;" onclick="document.getElementById(\'modal-tpush\').remove()">Cancel</button>'
+      + '<button class="btn btn-sm" id="tpush-go" disabled onclick="tpushApply()" style="background:#065f46;color:#fff;border-color:#065f46;font-weight:800;">✓ Apply</button>'
+      + '</div></div></div>';
+  document.body.appendChild(div);
+  if(typeof initModalDrag === 'function') initModalDrag(div);
+}
+async function tpushCheck(){
+  const lvl = (document.getElementById('tpush-lvl') || {}).value || '';
+  const msg = document.getElementById('tpush-msg'), body = document.getElementById('tpush-body');
+  const btn = document.getElementById('tpush-scan');
+  if(btn){ btn.disabled = true; btn.textContent = 'Checking…'; }
+  if(msg) msg.textContent = '';
+  try{
+    if(!_psTierOk) await psTierOkLoad();
+    _tpushLvl = lvl;
+    _tpushData = await tpushScan(lvl);
+  }catch(e){
+    if(msg){ msg.textContent = '⚠ ' + (e.message || e); msg.style.color = '#b91c1c'; }
+    if(btn){ btn.disabled = false; btn.textContent = 'Check what would change'; }
+    return;
+  }
+  if(btn){ btn.disabled = false; btn.textContent = 'Check again'; }
+  const name = custTierLabel(lvl) || lvl;
+  const d = _tpushData;
+  if(!d.custs.length){
+    body.innerHTML = '<div class="muted" style="padding:12px;">No customer is set to <b>' + esc(name) + '</b>.</div>';
+    tpushSum(); return;
+  }
+  const ol = document.getElementById('tpush-over-l');
+  const anyChg = d.rows.some(function(x){ return x.now != null; });
+  if(ol) ol.style.display = anyChg ? '' : 'none';
+  const head = '<div style="font-size:12.5px;color:#374151;margin-bottom:8px;"><b>' + d.custs.length
+    + '</b> customer(s) are on <b>' + esc(name) + '</b>.</div>'
+    + '<div style="margin:4px 0 8px;display:flex;gap:7px;">'
+    + '<button class="btn btn-sm" onclick="tpushAll(true)">Tick all</button>'
+    + '<button class="btn btn-sm" onclick="tpushAll(false)">Tick none</button></div>';
+  const cust = '<table class="etbl" style="font-size:12px;margin-bottom:12px;">'
+    + '<thead><tr><th style="width:34px;"></th><th class="tl">CUSTOMER</th><th>EMPTY</th><th>DIFFERENT</th>'
+    + '<th>ON PURPOSE</th></tr></thead><tbody>'
+    + d.custs.map(function(c, i){
+        const none = !(c.nNew || c.nChg);
+        return '<tr' + (none ? ' style="opacity:.5;"' : '') + '>'
+          + '<td style="text-align:center;"><input type="checkbox" id="tpush-c-' + i + '"'
+            + (none ? ' disabled' : ' checked') + ' onchange="tpushSum()" style="width:14px;height:14px;"></td>'
+          + '<td class="tl" style="font-weight:700;">' + esc(c.name) + '</td>'
+          + '<td style="text-align:center;">' + (c.nNew || '—') + '</td>'
+          + '<td style="text-align:center;color:' + (c.nChg ? '#b91c1c' : '#94a3b8') + ';font-weight:'
+            + (c.nChg ? '800' : '400') + ';">' + (c.nChg || '—') + '</td>'
+          + '<td style="text-align:center;color:#3730a3;font-weight:800;">' + (c.nKept || '—') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  const money = function(v){ return v == null ? '—' : ('$' + Number(v).toFixed(2)); };
+  const cap = 300;
+  const detail = '<div style="font-size:12px;font-weight:800;color:#0f2a4a;margin-bottom:5px;">Every line that would change'
+      + (d.rows.length > cap ? (' — first ' + cap + ' of ' + d.rows.length) : '') + '</div>'
+    + '<table class="etbl" style="font-size:11.5px;"><thead style="position:sticky;top:0;z-index:2;">'
+    + '<tr><th class="tl">CUSTOMER</th><th>STYLE</th><th class="tl">DESCRIPTION</th><th>SIZE</th>'
+    + '<th>NOW</th><th>' + esc(name) + '</th></tr></thead><tbody>'
+    + d.rows.slice(0, cap).map(function(x){
+        return '<tr' + (x.now == null ? '' : ' style="background:#fffbeb;"') + '>'
+          + '<td class="tl" style="color:#475569;">' + esc(x.cname) + '</td>'
+          + '<td style="font-family:Consolas,monospace;font-weight:800;">' + esc(x.st) + '</td>'
+          + '<td class="tl" style="color:#64748b;max-width:230px;">' + esc(x.desc) + '</td>'
+          + '<td style="font-size:10.5px;font-weight:700;color:#1d4ed8;">' + esc(x.lbl) + '</td>'
+          + '<td style="text-align:right;font-family:Consolas,monospace;' + (x.now == null ? 'color:#cbd5e1;' : 'font-weight:800;') + '">' + money(x.now) + '</td>'
+          + '<td style="text-align:right;font-family:Consolas,monospace;font-weight:800;color:#0f766e;">' + money(x.nv) + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  body.innerHTML = head + cust + (d.rows.length ? detail
+    : '<div class="muted" style="padding:10px;">Nothing to change — every price already matches ' + esc(name) + '.</div>');
+  tpushSum();
+}
+async function tpushApply(){
+  if(_tpushBusy || !_tpushData) return;
+  const pick = tpushPicked();
+  if(!pick.length) return;
+  const nNew = pick.filter(function(x){ return x.now == null; }).length;
+  const nChg = pick.length - nNew;
+  const name = custTierLabel(_tpushLvl) || _tpushLvl;
+  const cs = {}; pick.forEach(function(x){ cs[x.cid] = 1; });
+  if(!confirm('⚠ Apply ' + name + ' to ' + Object.keys(cs).length + ' customer(s)?\n\n'
+      + '   ' + nNew + ' empty cell(s) get filled in\n'
+      + '   ' + nChg + ' price(s) that are ALREADY SET will be changed\n'
+      + '   ' + (_tpushData.kept || 0) + ' kept on purpose — not touched\n\n'
+      + 'The old values are backed up first. Go ahead?')) return;
+  _tpushBusy = true;
+  const go = document.getElementById('tpush-go');
+  if(go){ go.disabled = true; go.textContent = 'Working…'; }
+  const msg = document.getElementById('tpush-msg');
+  const say = function(t){ if(msg){ msg.textContent = t; msg.style.color = '#64748b'; } };
+  try{
+    /* ── ④ 먼저 백업 ── */
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+    const bkKey = 'cpbak_tier_' + _tpushLvl + '_' + stamp;
+    say('Backing up…');
+    const bk = { note: 'before applying ' + name, at: new Date().toISOString(),
+                 by: (typeof SESS === 'object' && SESS && SESS.email) ? SESS.email : null,
+                 rows: pick.map(function(x){ return { cid:x.cid, cname:x.cname, st:x.st, f:x.f, was:x.now, to:x.nv, rid:x.rid }; }) };
+    const wb = await sbFetch('/rest/v1/pr_config?on_conflict=k', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify([{ k: bkKey, v: bk, updated_at: new Date().toISOString() }]) });
+    if(!wb.ok) throw new Error('backup HTTP ' + wb.status);
+    const bj = await wb.json();
+    if(!Array.isArray(bj) || bj.length !== 1) throw new Error('backup wrote ' + (bj ? bj.length : 0) + ' rows');
+
+    /* ── 새 줄은 한 거래처+스타일에 하나로 모아 만든다 (칸 모양을 똑같이 맞춘다) ── */
+    const PF = ['base_price','price_2t','price_youth','price_juvy','price_toddler'];
+    const mk = {}, order = [];
+    pick.filter(function(x){ return !x.rid; }).forEach(function(x){
+      const k = x.cid + '|' + x.st;
+      if(!mk[k]){
+        const o = { customer_id: x.cid, style_number: x.st, description: x.desc || '', included: false };
+        PF.forEach(function(f){ o[f] = (f === 'base_price') ? 0 : null; });   /* base_price 는 NOT NULL */
+        mk[k] = o; order.push(k);
+      }
+      mk[k][x.f] = x.nv;
+    });
+    let made = 0;
+    for(let i = 0; i < order.length; i += 100){
+      const part = order.slice(i, i + 100).map(function(k){ return mk[k]; });
+      say('Adding lines… ' + i + '/' + order.length);
+      const r = await sbFetch('/rest/v1/customer_prices', { method:'POST',
+        headers:{ 'Content-Type':'application/json', Prefer:'return=representation' }, body: JSON.stringify(part) });
+      if(!r.ok) throw new Error('insert HTTP ' + r.status);
+      const j = await r.json();
+      if(!Array.isArray(j) || j.length !== part.length) throw new Error('insert made ' + (j ? j.length : 0) + ' of ' + part.length);
+      made += j.length;
+    }
+    /* ── 있는 줄은 (칸, 값)이 같은 것끼리 묶어 한 번에 고친다 ── */
+    const grp = {};
+    pick.filter(function(x){ return !!x.rid; }).forEach(function(x){
+      const k = x.f + '|' + x.nv.toFixed(2);
+      (grp[k] = grp[k] || []).push(x.rid);
+    });
+    const keys = Object.keys(grp);
+    let fixed = 0;
+    for(let i = 0; i < keys.length; i++){
+      const p = keys[i].split('|'), f = p[0], v = Number(p[1]);
+      const ids = grp[keys[i]];
+      say('Updating… ' + (i + 1) + '/' + keys.length);
+      for(let j = 0; j < ids.length; j += 60){
+        const part = ids.slice(j, j + 60);
+        const body = {}; body[f] = v; body.updated_at = new Date().toISOString();
+        const r = await sbFetch('/rest/v1/customer_prices?id=in.(' + part.join(',') + ')',
+          { method:'PATCH', headers:{ 'Content-Type':'application/json', Prefer:'return=representation' }, body: JSON.stringify(body) });
+        if(!r.ok) throw new Error('update HTTP ' + r.status);
+        const jj = await r.json();
+        if(!Array.isArray(jj) || jj.length !== part.length) throw new Error('update changed ' + (jj ? jj.length : 0) + ' of ' + part.length);
+        fixed += jj.length;
+      }
+    }
+    /* ── 기본가를 바꾼 줄은 2XL~5XL 덮어쓰기를 지운다 (사다리가 따라가야 한다) ── */
+    const clr = pick.filter(function(x){ return x.rid && x.f === 'base_price' && x.big; }).map(function(x){ return x.rid; });
+    let cleared = 0;
+    for(let i = 0; i < clr.length; i += 60){
+      const part = clr.slice(i, i + 60);
+      const r = await sbFetch('/rest/v1/customer_prices?id=in.(' + part.join(',') + ')',
+        { method:'PATCH', headers:{ 'Content-Type':'application/json', Prefer:'return=representation' },
+          body: JSON.stringify({ price_2xl:null, price_3xl:null, price_4xl:null, price_5xl:null, updated_at:new Date().toISOString() }) });
+      if(!r.ok) throw new Error('ladder HTTP ' + r.status);
+      const jj = await r.json();
+      cleared += Array.isArray(jj) ? jj.length : 0;
+    }
+    _tpushBusy = false;
+    const el = document.getElementById('modal-tpush'); if(el) el.remove();
+    try{ _imsPS = {}; }catch(e){}            /* 열어 둔 가격표 기억은 낡았다 */
+    alert('✓ ' + name + ' applied.\n\n'
+      + '   ' + made + ' line(s) added\n'
+      + '   ' + fixed + ' price(s) changed\n'
+      + '   ' + cleared + ' 2XL-5XL override(s) cleared so the ladder follows\n'
+      + '   ' + (_tpushData.kept || 0) + ' kept on purpose — not touched\n\n'
+      + 'Backup: ' + bkKey);
+  }catch(e){
+    _tpushBusy = false;
+    if(go){ go.disabled = false; go.textContent = '✓ Apply'; }
+    alert('⚠ Stopped: ' + (e.message || e) + '\n\nSome lines may already be in. Press "Check again" to see what is left.');
+  }
+}
 function tpSheetBarHtml(){
   const lvl = tpSheetLevel();
   let h = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 2px;'
@@ -42493,6 +42806,9 @@ function tpSheetBarHtml(){
   h += '<button class="btn btn-sm" id="tp-sheet-btn" onclick="tpSheetPdf()"'
     + ' style="background:#065f46;color:#fff;border-color:#065f46;font-weight:800;">\u2b07 Download PDF</button>';
   h += '<span id="tp-sheet-n" style="font-size:11.5px;color:#6b7280;"></span>';
+  /* TIERPUSH-1 - 한 등급을 그 등급 거래처 전부에 적용 (누르기 전에는 아무것도 안 쓴다) */
+  h += '<button class="btn btn-sm" onclick="tpushOpen()" title="Write this tier into the price sheet of every customer set to it. Prices marked on purpose are never touched."'
+    + ' style="margin-left:14px;background:#eef2ff;color:#3730a3;border-color:#c7d2fe;font-weight:800;">\uD83D\uDCE4 Apply to customers</button>';
   h += '<span style="font-size:11px;color:#9ca3af;">Same sheet we send customers \u2014 only the styles that have a price at that level. '
     + '2XL +$0.60 \u00b7 3XL +$1.20 \u00b7 4XL +$2.00 \u00b7 5XL +$3.20 are added the same way.</span>';
   h += '</div>';
@@ -42564,6 +42880,13 @@ function tpFieldOf(r, kidRow){
   return 'base_price';
 }
 function tpIsKid(r){ return ((typeof costKidGroup === 'function') ? costKidGroup(r && r.category) : null) === 'KIDS'; }
+/* TIERPUSH-1 - 그 스타일이 **등급에서 쓰는 칸**. 판정은 여기 한 군데다
+   (가격표 채우기 창과 한꺼번에 적용이 같은 규칙을 써야 한다). */
+function tpTierFieldsOf(meta){
+  const out = [tpFieldOf(meta, false)];
+  if(tpIsKid(meta)) out.push('price_2t');
+  return out;
+}
 /* 그 줄이 덮는 사이즈의 원가 평균 */
 function tpCostOf(r, kidRow){
   const g = (typeof costKidGroup === 'function') ? costKidGroup(r && r.category) : null;
@@ -43501,6 +43824,7 @@ async function costOpen(){
   await tpLoad();                       /* TIERPRICE-1 */
   await tpDoneLoad();                   /* TPDONE-1 */
   await psOrdLoad();                    /* PSTIER-7 - 가격표에서 정한 줄 차례 */
+  await psTierOkLoad();                 /* TIERPUSH-1 - 일부러 그렇게 둔 값 */
   /* 🔴🔴 WTSAFE-1 - 이것을 안 읽으면 Lbs/box 칸이 전부 빈 채로 보이고,
      거기에 치면 저장이 남의 줄을 지웠다 (2026-11-12 사고). */
   await bxWtLoad();
@@ -54560,8 +54884,11 @@ function psTierOkMine(){
   return (_psTierOk && _psTierOk[g] && typeof _psTierOk[g] === 'object') ? _psTierOk[g] : {};
 }
 /* 이 줄이 이미 「일부러 그런 것」으로 적혀 있나 - 세 값이 모두 같을 때만 */
-function psTierOkHas(st, f, lvl, nv, ov){
-  const a = psTierOkMine()[psTierOkKey(st, f)];
+function psTierOkHas(st, f, lvl, nv, ov){ return psTierOkHasFor(String(_psGk || ''), st, f, lvl, nv, ov); }
+/* TIERPUSH-1 - 거래처를 밖에서 넘겨 받는 판. 규칙은 하나다. */
+function psTierOkHasFor(gk, st, f, lvl, nv, ov){
+  const all = (_psTierOk && _psTierOk[gk] && typeof _psTierOk[gk] === 'object') ? _psTierOk[gk] : {};
+  const a = all[psTierOkKey(st, f)];
   if(!a) return false;
   const same = function(x, y){
     if(x == null && y == null) return true;
@@ -54634,8 +54961,7 @@ function psTierScan(){
     const st = String(x.st);
     const t = (_tp[st] || {})[lvl]; if(!t) return;
     const meta = { category: x.cat };
-    const fields = [tpFieldOf(meta, false)];
-    if(typeof tpIsKid === 'function' && tpIsKid(meta)) fields.push('price_2t');
+    const fields = tpTierFieldsOf(meta);                 /* TIERPUSH-1 - 한 군데 판정 */
     const cur = ps.rows[st] || {};
     fields.forEach(function(f){
       const nv = num(t[f]); if(nv == null || nv <= 0) return;      /* 등급에 값이 없는 칸은 건너뛴다 */
