@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1459</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1460</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -19140,7 +19140,7 @@ let _upsAd = null;
 
 function upsAdBlank(){
   return { origin:'SC', carrier:'ups', service:'03', billMode:'shipper', acct:'', bzip:'',   /* UADFX-1 */
-           ref:'', memo:'', cust:'',
+           ref:'', memo:'', cust:'', custKey:'', addrIdx:0,   /* UADADDR-1 */
            to:{ name:'', comp:'', a1:'', a2:'', city:'', state:'', zip:'', phone:'' },
            boxes:[{ l:12, w:10, h:6, wt:5, pkg:'02' }],
            test:false, rate:null, rateErr:'', rateBusy:false,
@@ -19154,29 +19154,57 @@ function upsAdCustList(){
   try{
     return Object.keys(custStore||{}).map(k=>{
       const c = custStore[k] || {};
-      const st = (Array.isArray(c.shipTos) && c.shipTos.length) ? c.shipTos[0] : null;
-      return { key:k, name:(c.name || k), st:st };
+      /* UADADDR-1 - 첫 줄만 쓰던 것을 **전부** 들고 온다 (거래처 12곳이 주소가 둘 이상, 많게는 4개) */
+      const sts = Array.isArray(c.shipTos) ? c.shipTos.filter(function(x){ return x && (x.addr || x.city || x.zip); }) : [];
+      return { key:k, name:(c.name || k), st:(sts.length ? sts[0] : null), sts:sts };
     }).filter(x=>x.name).sort((a,b)=>a.name.localeCompare(b.name));
   }catch(e){ return []; }
+}
+/* UADADDR-1 - 주소 한 줄을 칸에 바른다. 채우는 규칙은 여기 한 군데다. */
+function upsAdFillFrom(st, custName){
+  _upsAd.to.name  = st.name || custName || '';
+  _upsAd.to.comp  = (st.name && st.name !== custName) ? custName : '';
+  _upsAd.to.a1    = String(st.addr||'').split(/\r?\n/)[0] || '';
+  _upsAd.to.a2    = String(st.addr||'').split(/\r?\n/).slice(1).join(' ') || '';
+  _upsAd.to.city  = st.city || '';
+  _upsAd.to.state = String(st.state||'').toUpperCase();
+  _upsAd.to.zip   = st.zip || '';
+}
+/* 드롭다운 한 줄 - 이름 · 번지 · 도시 주 우편번호 */
+function upsAdAddrLbl(st, i){
+  const a1 = String(st.addr||'').split(/\r?\n/)[0] || '';
+  const tail = [st.city || '', String(st.state||'').toUpperCase(), st.zip || ''].filter(Boolean).join(' ');
+  const head = (st.name && String(st.name).trim()) ? (String(st.name).trim() + ' · ') : '';
+  return (i + 1) + '. ' + head + (a1 ? (a1 + ' · ') : '') + (tail || '(no address)');
 }
 function upsAdCustPick(key){
   upsAdSync();
   const hit = upsAdCustList().find(x=>x.key===key);
-  _upsAd.cust = hit ? hit.name : '';
-  if(hit && hit.st){
-    const s = hit.st;
-    _upsAd.to.name  = s.name || hit.name || '';
-    _upsAd.to.comp  = (s.name && s.name !== hit.name) ? hit.name : '';
-    _upsAd.to.a1    = String(s.addr||'').split(/\r?\n/)[0] || '';
-    _upsAd.to.a2    = String(s.addr||'').split(/\r?\n/).slice(1).join(' ') || '';
-    _upsAd.to.city  = s.city || '';
-    _upsAd.to.state = String(s.state||'').toUpperCase();
-    _upsAd.to.zip   = s.zip || '';
-    showToast('📍 Filled from the customer card — check it');
+  _upsAd.cust    = hit ? hit.name : '';
+  _upsAd.custKey = hit ? hit.key : '';
+  _upsAd.addrIdx = 0;
+  if(hit && hit.sts && hit.sts.length){
+    upsAdFillFrom(hit.sts[0], hit.name);
+    showToast(hit.sts.length > 1
+      ? ('📍 ' + hit.sts.length + ' saved addresses — pick the right one below')
+      : '📍 Filled from the customer card — check it');
   } else if(hit){
-    _upsAd.to.name = hit.name;
+    /* UADADDR-1 - 저장된 주소가 없으면 **앞 거래처 주소를 지운다**.
+       안 지우면 이름만 바뀐 채 옛 주소로 라벨이 나간다 (2026-12-03 시험에서 잡았다). */
+    _upsAd.to = { name: hit.name, comp:'', a1:'', a2:'', city:'', state:'', zip:'', phone:'' };
     showToast('⚠ No saved ship-to for this customer — type the address');
   }
+  upsAdRender();
+}
+/* UADADDR-1 - 같은 거래처의 다른 주소로 갈아끼운다 */
+function upsAdAddrPick(i){
+  upsAdSync();
+  const hit = upsAdCustList().find(x=>x.key===_upsAd.custKey);
+  const st = (hit && hit.sts) ? hit.sts[Number(i)] : null;
+  if(!st) return;
+  _upsAd.addrIdx = Number(i);
+  upsAdFillFrom(st, hit.name);
+  showToast('📍 Address ' + (Number(i) + 1) + ' — check it');
   upsAdRender();
 }
 
@@ -20057,7 +20085,23 @@ function upsAdRender(){
     + '<div style="margin-top:12px;font-size:10.5px;font-weight:800;color:#6b7280;letter-spacing:.06em;">SHIP TO'
     + (cl.length ? '<select class="fi" onchange="if(this.value)upsAdCustPick(this.value)" style="font-size:11.5px;padding:3px 6px;margin-left:10px;font-weight:600;max-width:240px;">'
       + '<option value="">— fill from a customer —</option>'
-      + cl.map(c=>'<option value="' + esc(c.key) + '">' + esc(c.name) + (c.st?'':' (no address)') + '</option>').join('') + '</select>' : '')
+      + cl.map(c=>'<option value="' + esc(c.key) + '"' + (c.key === A.custKey ? ' selected' : '') + '>'
+          + esc(c.name) + (c.st?'':' (no address)') + '</option>').join('') + '</select>' : '')
+    /* UADADDR-1 - 저장된 주소가 둘 이상이면 골라 쓸 수 있게 한 칸 더 */
+    + (function(){
+        const h = cl.find(function(x){ return x.key === A.custKey; });
+        if(!h || !h.sts || h.sts.length < 2) return '';
+        return '<select class="fi" onchange="upsAdAddrPick(this.value)"'
+          + ' title="This customer has ' + h.sts.length + ' saved addresses"'
+          + ' style="font-size:11.5px;padding:3px 6px;margin-left:8px;font-weight:600;max-width:430px;'
+          + 'background:#fffbeb;border-color:#fcd34d;">'
+          + h.sts.map(function(st, i){
+              return '<option value="' + i + '"' + (i === Number(A.addrIdx||0) ? ' selected' : '') + '>'
+                   + esc(upsAdAddrLbl(st, i)) + '</option>'; }).join('')
+          + '</select>'
+          + '<span style="margin-left:7px;font-size:10.5px;font-weight:700;color:#b45309;white-space:nowrap;">'
+          + h.sts.length + ' saved</span>';
+      })()
     + '</div>'
     + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:5px;">'
     + '<div>' + lb('Name *')      + inp('uad-name',A.to.name,'Name *')      + '</div>'
