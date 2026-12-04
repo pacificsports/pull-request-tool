@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1462</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1463</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -42952,6 +42952,145 @@ async function tpAllPdf(){
   await downloadPdfHtml(h, 'PACIFICSPORTS-ALL-TIER-PRICES.pdf', btn || null, null,
                         'Volume Pricing Available');
 }
+/* ====== TPLIVE-1 - 등급 가격을 고치면 그 등급 거래처에 바로 적용 ======
+   [stated] 하윤 2026-12-04: "내가 price tier에서 가격 수정하면 그 tier로 선택되어있는
+   사람들 가격표에 다 바로 적용 되게."
+   ⭐ 판정을 새로 만들지 않는다 - 거래처 명단은 tpushCustomers, 「일부러 둔 것」은
+      psTierOkHasFor, 사다리 지우기는 tpushApply 와 같은 규칙이다.
+   ⚠ 빈 칸(아직 안 정함)은 퍼뜨리지 않는다.
+   ⚠ 한 번에 하나씩만 돈다 (칸을 빨리 넘길 때 겹치지 않게). */
+const TPLIVE_KEY = 'cpbak_live_last';
+const TPLIVE_BIG = ['price_2xl','price_3xl','price_4xl','price_5xl'];
+let _tpLiveC = {}, _tpLiveCAt = {}, _tpLiveQ = Promise.resolve();
+
+/* 그 등급 거래처 - 60초만 기억한다 (칸마다 500줄을 다시 받지 않게) */
+async function tpLiveCustomers(lvl){
+  const now = Date.now();
+  if(_tpLiveC[lvl] && (now - (_tpLiveCAt[lvl] || 0)) < 60000) return _tpLiveC[lvl];
+  const c = await tpushCustomers(lvl);
+  _tpLiveC[lvl] = c; _tpLiveCAt[lvl] = now;
+  return c;
+}
+function tpLiveNum(x){
+  return (x == null || x === '' || isNaN(parseFloat(x))) ? null : Math.round(parseFloat(x) * 100) / 100;
+}
+/* 그 스타일의 그 칸 하나를, 그 등급 거래처 전부에 */
+async function tpLivePush(sty, lvl, fld, v){
+  if(!(Number(v) > 0)) return null;                     /* 빈 칸은 안 퍼뜨린다 */
+  /* 🔴 「일부러 둔 것」 목록을 못 읽었으면 한 줄도 쓰지 않는다 -
+        못 읽은 채로 돌면 하윤이 손으로 맞춰 준 가격을 조용히 덮는다. */
+  if(!_psTierOk) await psTierOkLoad();
+  if(!_psTierOk) throw new Error('the "on purpose" list could not be read');
+  const nv = Math.round(Number(v) * 100) / 100;
+  const custs = await tpLiveCustomers(lvl);
+  if(!custs.length) return { custs:0, made:0, fixed:0, kept:0, cleared:0 };
+  const ids = custs.map(function(c){ return c.id; });
+  const byCust = {};
+  for(let i = 0; i < ids.length; i += 20){
+    const part = ids.slice(i, i + 20);
+    const r = await sbFetch('/rest/v1/customer_prices?select=id,customer_id,base_price,price_2t,'
+      + 'price_youth,price_juvy,price_toddler,price_2xl,price_3xl,price_4xl,price_5xl'
+      + '&customer_id=in.(' + part.join(',') + ')&style_number=eq.' + encodeURIComponent(sty) + '&limit=500');
+    if(!r.ok) throw new Error('prices HTTP ' + r.status);
+    (await r.json()).forEach(function(p){ byCust[String(p.customer_id)] = p; });
+  }
+  const pick = [];
+  let kept = 0;
+  custs.forEach(function(c){
+    const cur = byCust[c.id] || null;
+    const ov = cur ? tpLiveNum(cur[fld]) : null;
+    if(ov != null && ov === nv) return;                              /* 이미 같다 */
+    if(psTierOkHasFor(c.gk, sty, fld, lvl, nv, ov)){ kept++; return; }  /* 일부러 둔 것 */
+    pick.push({ cid: c.id, cname: c.name, rid: cur ? cur.id : null, was: ov,
+                big: cur ? TPLIVE_BIG.some(function(k){ return tpLiveNum(cur[k]) != null; }) : false,
+                bigWas: cur ? { price_2xl: cur.price_2xl, price_3xl: cur.price_3xl,
+                                price_4xl: cur.price_4xl, price_5xl: cur.price_5xl } : null });
+  });
+  if(!pick.length) return { custs: custs.length, made:0, fixed:0, kept: kept, cleared:0 };
+
+  /* 되돌릴 자료 한 줄 - 늘 같은 열쇠에 덮어쓴다 (줄이 쌓이지 않는다) */
+  try{
+    await sbFetch('/rest/v1/pr_config?on_conflict=k', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify([{ k: TPLIVE_KEY, updated_at: new Date().toISOString(),
+        v: { at: new Date().toISOString(),
+             by: (typeof SESS === 'object' && SESS && SESS.email) ? SESS.email : null,
+             style: sty, level: lvl, field: fld, to: nv,
+             rows: pick.map(function(x){ return { cid:x.cid, cname:x.cname, rid:x.rid, was:x.was,
+                                                  bigWas: (fld === 'base_price' && x.big) ? x.bigWas : null }; }) } }]) });
+  }catch(e){}
+
+  /* 없는 줄은 새로 만든다 - 칸 모양을 tpushApply 와 똑같이 맞춘다 */
+  const PF = ['base_price','price_2t','price_youth','price_juvy','price_toddler'];
+  const row = (_costRows || []).filter(function(r){ return String(r.style_number).trim() === String(sty); })[0];
+  const desc = row ? String(row.description || '') : '';
+  const mk = pick.filter(function(x){ return !x.rid; }).map(function(x){
+    const o = { customer_id: x.cid, style_number: sty, description: desc, included: false };
+    PF.forEach(function(f){ o[f] = (f === 'base_price') ? 0 : null; });   /* base_price 는 NOT NULL */
+    o[fld] = nv;
+    return o;
+  });
+  let made = 0;
+  for(let i = 0; i < mk.length; i += 100){
+    const part = mk.slice(i, i + 100);
+    const r = await sbFetch('/rest/v1/customer_prices', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'return=representation' }, body: JSON.stringify(part) });
+    if(!r.ok) throw new Error('insert HTTP ' + r.status);
+    const j = await r.json();
+    if(!Array.isArray(j) || j.length !== part.length) throw new Error('insert made ' + (j ? j.length : 0) + ' of ' + part.length);
+    made += j.length;
+  }
+  /* 있는 줄은 값이 하나라 한 번에 고친다 */
+  const rids = pick.filter(function(x){ return !!x.rid; }).map(function(x){ return x.rid; });
+  let fixed = 0;
+  for(let i = 0; i < rids.length; i += 60){
+    const part = rids.slice(i, i + 60);
+    const body = {}; body[fld] = nv; body.updated_at = new Date().toISOString();
+    const r = await sbFetch('/rest/v1/customer_prices?id=in.(' + part.join(',') + ')', { method:'PATCH',
+      headers:{ 'Content-Type':'application/json', Prefer:'return=representation' }, body: JSON.stringify(body) });
+    if(!r.ok) throw new Error('update HTTP ' + r.status);
+    const j = await r.json();
+    if(!Array.isArray(j) || j.length !== part.length) throw new Error('update changed ' + (j ? j.length : 0) + ' of ' + part.length);
+    fixed += j.length;
+  }
+  /* 기본가를 바꾼 줄은 2XL~5XL 덮어쓰기를 지운다 (사다리가 따라가야 한다) */
+  let cleared = 0;
+  if(fld === 'base_price'){
+    const clr = pick.filter(function(x){ return x.rid && x.big; }).map(function(x){ return x.rid; });
+    for(let i = 0; i < clr.length; i += 60){
+      const part = clr.slice(i, i + 60);
+      const r = await sbFetch('/rest/v1/customer_prices?id=in.(' + part.join(',') + ')', { method:'PATCH',
+        headers:{ 'Content-Type':'application/json', Prefer:'return=representation' },
+        body: JSON.stringify({ price_2xl:null, price_3xl:null, price_4xl:null, price_5xl:null,
+                               updated_at: new Date().toISOString() }) });
+      if(!r.ok) throw new Error('ladder HTTP ' + r.status);
+      const j = await r.json();
+      cleared += Array.isArray(j) ? j.length : 0;
+    }
+  }
+  try{ _imsPS = {}; }catch(e){}            /* 열어 둔 가격표 기억은 낡았다 */
+  return { custs: custs.length, made: made, fixed: fixed, kept: kept, cleared: cleared };
+}
+/* 한 줄씩 차례로 - 칸을 빨리 넘겨도 겹치지 않는다 */
+function tpLiveQueue(sty, lvl, fld, v){
+  _tpLiveQ = _tpLiveQ.then(function(){
+    return tpLivePush(sty, lvl, fld, v).then(function(out){
+      if(!out) return;
+      const n = out.made + out.fixed;
+      if(!n && !out.kept) return;
+      let t = '⚡ ' + custTierLabel(lvl) + ' — ' + n + ' customer price sheet'
+            + (n === 1 ? '' : 's') + ' updated';
+      if(out.made)    t += ' (' + out.made + ' new line' + (out.made === 1 ? '' : 's') + ')';
+      if(out.cleared) t += ' · ' + out.cleared + ' 2XL-5XL override'
+                         + (out.cleared === 1 ? '' : 's') + ' cleared so the ladder follows';
+      if(out.kept)    t += ' · ' + out.kept + ' kept on purpose';
+      showToast(t);
+    });
+  }).catch(function(e){
+    showToast('⚠ The tier price was saved, but the customer sheets did not update: ' + (e.message || e));
+  });
+  return _tpLiveQ;
+}
 function tpSheetBarHtml(){
   const lvl = tpSheetLevel();
   let h = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 2px;'
@@ -42968,6 +43107,11 @@ function tpSheetBarHtml(){
   /* TIERPUSH-1 - 한 등급을 그 등급 거래처 전부에 적용 (누르기 전에는 아무것도 안 쓴다) */
   h += '<button class="btn btn-sm" onclick="tpushOpen()" title="Write this tier into the price sheet of every customer set to it. Prices marked on purpose are never touched."'
     + ' style="margin-left:14px;background:#eef2ff;color:#3730a3;border-color:#c7d2fe;font-weight:800;">\uD83D\uDCE4 Apply to customers</button>';
+  h += '<span style="flex-basis:100%;font-size:11.5px;color:#92400e;background:#fffbeb;'
+    + 'border:1px solid #fde68a;border-radius:6px;padding:5px 10px;font-weight:700;">'
+    + '\u26a1 Typing a price above goes straight into the price sheet of every customer on that tier. '
+    + '<span style="font-weight:400;">Prices you marked \u2714 On purpose are never touched. '
+    + 'An empty box is never pushed.</span></span>';
   h += '<span style="font-size:11px;color:#9ca3af;">Same sheet we send customers \u2014 only the styles that have a price at that level. '
     + '2XL +$0.60 \u00b7 3XL +$1.20 \u00b7 4XL +$2.00 \u00b7 5XL +$3.20 are added the same way.</span>';
   /* TPALL-1 - 다섯 등급을 한 장에 (사내용 - 원가와 마진이 같이 나온다) */
@@ -43134,6 +43278,8 @@ async function tpSet(sty, lvl, fld, raw, el){
     if(el) el.value = (v == null) ? '' : costPad2(v);
     tpRefreshRow(sty, lvl === 'best');
     ccMark('ok');
+    /* TPLIVE-1 - 그 등급 거래처 가격표에 바로 적용 */
+    tpLiveQueue(sty, lvl, fld, v);
   }catch(e){
     _tpTyped[tpKey(sty, lvl, fld)] = txt;
     ccMark('fail', e.message);
