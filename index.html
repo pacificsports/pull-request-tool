@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1460</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1461</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -26082,10 +26082,12 @@ function renderWeb(){
   el.innerHTML =
       '<div class="card" style="padding:14px 16px;">'
     +   '<div style="font-size:12px;font-weight:800;color:#0f2a4a;margin-bottom:9px;">여기서 하는 일 — 웹 주문 · 가입 승인 · 웹 가격</div>'
-    +   '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;">'
+    +   '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;">'
     +     act('🌐','Web Orders','결제까지 끝난 웹 주문 — 불러와서 평소처럼 진행','#0d9488','#f0fdfa','webOrdersOpen()', (typeof woCount==='function'?woCount():0))
     +     act('📝','Web Signups','계정 신청 — 서류 확인하고 거래처에 연결해서 승인','#7c3aed','#faf5ff','webAppsOpen()', s.appPend)
     +     act('🏷','Web Price','손님에게 보이는 기본가와 세일','#1d4ed8','#eff6ff','wpOpen()','')
+    /* VIEWSEE-1 */
+    +     act('👀','Interest','누가 무엇·무슨 색을 보고 있나 · 담았는데 안 산 것','#b45309','#fffbeb','wvOpen()','')
     +   '</div>'
     + '</div>'
     + '<div class="card" style="padding:14px 16px;">'
@@ -43031,6 +43033,288 @@ function tpRefreshRow(sty, onlyBest){
 /* ══════════ TPDONE-1 · ✔ 가격 끝냄 표시 ══════════
    pr_config 의 `tp_done` 한 줄에 {스타일(|K): {at, by}} 로 적는다.
    ⚠ 이 줄은 여럿이 같이 쓴다 - 누를 때마다 다시 읽어서 한 열쇠만 합친다. */
+
+/* ══════ VIEWSEE-1 (v1461) · 누가 무엇을 보고 있나 ══════
+   `web_views` 를 읽어 두 군데에 보여 준다 (읽기만 한다 - 안 쓴다).
+   ⭐⭐⭐ 「샀다」 판정을 **웹 주문만 보고 하면 틀린다** - 거래처가 웹에서 보고
+       전화·메일로 PO 를 넣는다. 그러면 산 사람에게 「왜 안 사셨어요」 전화를 걸게 된다.
+       그래서 psflowx 오더(savedCache)를 같이 본다 - 판정은 wvBoughtMap 한 군데다.
+   ⚠ 본 지 3일이 안 된 것은 「안 샀다」로 안 센다 - 어제 산 것이 아직 오더로 안 들어왔을 수 있다. */
+const WV_DAYS = 90;          /* 읽어오는 기간 */
+const WV_FRESH_D = 3;        /* 이보다 새 것은 「안 샀다」로 안 센다 */
+let _wv = null, _wvErr = '', _wvBusy = false;
+
+function wvCustMap(){
+  const m = {};
+  try{
+    Object.keys(custStore || {}).forEach(function(k){
+      const c = custStore[k] || {};
+      if(c.imsId) m[String(c.imsId)] = { key:k, name:(c.name || k) };
+    });
+  }catch(e){}
+  return m;
+}
+async function wvLoad(force){
+  if(_wv && !force) return _wv;
+  if(_wvBusy) return _wv;
+  _wvBusy = true;
+  const since = new Date(Date.now() - WV_DAYS * 864e5).toISOString();
+  try{
+    const r = await sbFetch('/rest/v1/web_views?select=at,customer_id,kind,style_number,color,size,qty'
+      + '&at=gte.' + encodeURIComponent(since) + '&order=at.desc&limit=5000');
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    _wv = Array.isArray(j) ? j : [];
+    _wvErr = '';
+  }catch(e){ _wv = null; _wvErr = String((e && e.message) || e); }
+  _wvBusy = false;
+  return _wv;
+}
+/* 그 거래처가 산 스타일 -> 마지막 날짜. 웹이든 PO 든 전부 savedCache 에 들어온다. */
+function wvBoughtMap(gk){
+  const m = {};
+  try{
+    psOrderWalkFor(gk, function(x){
+      const st = String(x.st || '').trim(); if(!st) return;
+      if(!m[st] || String(x.date) > m[st]) m[st] = String(x.date);
+    });
+  }catch(e){}
+  return m;
+}
+function wvDay(at){ return String(at || '').slice(0, 10); }
+function wvAgeD(at){
+  const d = wvDay(at); if(!d) return 999;
+  return Math.floor((Date.now() - new Date(d + 'T12:00:00').getTime()) / 864e5);
+}
+function wvKindLbl(k){
+  return k === 'cart' ? '<b style="color:#b91c1c;">put in cart</b>'
+       : k === 'color' ? '<span style="color:#0f766e;">looked at the colour</span>'
+       : '<span style="color:#64748b;">opened</span>';
+}
+/* 담았는데 안 산 것 - 거래처 하나치 (스타일·색마다 마지막 한 번만) */
+function wvOpenCart(rows, gk){
+  const bought = wvBoughtMap(gk), seen = {}, out = [];
+  (rows || []).forEach(function(r){
+    if(r.kind !== 'cart') return;
+    const st = String(r.style_number || '').trim(); if(!st) return;
+    const key = st + '|' + String(r.color || '');
+    if(seen[key]) return;
+    seen[key] = 1;
+    if(wvAgeD(r.at) < WV_FRESH_D) return;                 /* 너무 새 것은 센다 말지 않는다 */
+    const b = bought[st];
+    if(b && b >= wvDay(r.at)) return;                     /* 본 뒤에 사갔다 */
+    out.push({ st:st, color:String(r.color || ''), qty:Number(r.qty) || 0,
+               at:wvDay(r.at), lastBuy:(b || '') });
+  });
+  return out;
+}
+/* ① 거래처 카드 안 */
+function wvCustInnerHtml(name){
+  if(_wv === null){
+    return '<div class="muted" style="font-size:11px;padding:6px 2px;">Could not read the web activity'
+      + (_wvErr ? (' — ' + esc(_wvErr)) : '') + '</div>';
+  }
+  const gk = custKey(custGroupName(name));
+  const map = wvCustMap();
+  const mine = _wv.filter(function(r){
+    const c = map[String(r.customer_id || '')];
+    return c && c.key === gk;
+  });
+  if(!mine.length){
+    return '<div class="muted" style="font-size:11px;padding:6px 2px;">Nothing on the website yet — last '
+      + WV_DAYS + ' days</div>';
+  }
+  const miss = wvOpenCart(mine, gk);
+  let h = '';
+  if(miss.length){
+    h += '<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:8px 10px;margin-bottom:9px;">'
+      + '<div style="font-size:11px;font-weight:800;color:#b91c1c;margin-bottom:4px;">'
+      + '⚠ Put in the cart but never ordered — ' + miss.length + '</div>'
+      + '<table class="etbl" style="font-size:11px;"><thead><tr><th class="tl">Style</th><th class="tl">Colour</th>'
+      + '<th>Pcs</th><th>When</th><th class="tl">Last bought</th></tr></thead><tbody>'
+      + miss.slice(0, 12).map(function(x){
+          return '<tr><td class="tl" style="font-weight:800;font-family:Consolas,monospace;">' + esc(x.st) + '</td>'
+            + '<td class="tl">' + esc(x.color || '—') + '</td>'
+            + '<td style="font-family:Consolas,monospace;">' + (x.qty || '') + '</td>'
+            + '<td style="color:#64748b;">' + esc(x.at) + '</td>'
+            + '<td class="tl" style="color:#94a3b8;">' + esc(x.lastBuy || 'never') + '</td></tr>';
+        }).join('')
+      + '</tbody></table></div>';
+  }
+  h += '<table class="etbl" style="font-size:11px;"><thead><tr><th>When</th><th class="tl">Style</th>'
+    + '<th class="tl">Colour</th><th class="tl">What they did</th></tr></thead><tbody>'
+    + mine.slice(0, 20).map(function(r){
+        return '<tr><td style="color:#64748b;white-space:nowrap;">' + esc(wvDay(r.at)) + '</td>'
+          + '<td class="tl" style="font-weight:800;font-family:Consolas,monospace;">' + esc(r.style_number || '') + '</td>'
+          + '<td class="tl">' + esc(r.color || '—') + '</td>'
+          + '<td class="tl">' + wvKindLbl(r.kind) + '</td></tr>';
+      }).join('')
+    + '</tbody></table>';
+  if(mine.length > 20) h += '<div class="muted" style="font-size:10px;padding:3px 2px;">newest 20 of ' + mine.length + '</div>';
+  return h;
+}
+function wvCustBlockHtml(name){
+  const head = '<div style="font-size:11px;font-weight:800;color:#0f2a4a;margin-bottom:5px;">'
+    + '👀 What they looked at on the website <span style="font-weight:600;color:#94a3b8;">· last '
+    + WV_DAYS + ' days</span></div>';
+  if(_wv === null && !_wvErr){
+    setTimeout(function(){
+      wvLoad().then(function(){
+        const el = document.getElementById('cm-wv');
+        if(el) el.innerHTML = wvCustInnerHtml(name);
+      });
+    }, 0);
+    return head + '<div id="cm-wv" class="muted" style="font-size:11px;padding:6px 2px;">Loading…</div>';
+  }
+  return head + '<div id="cm-wv">' + wvCustInnerHtml(name) + '</div>';
+}
+/* ② Website 탭 - 전체 보기 */
+function wvAllRows(){
+  const map = wvCustMap(), out = [];
+  (_wv || []).forEach(function(r){
+    const c = map[String(r.customer_id || '')];
+    out.push({ at:wvDay(r.at), kind:r.kind, st:String(r.style_number || '').trim(),
+               color:String(r.color || ''), qty:Number(r.qty) || 0,
+               key:(c ? c.key : ''), name:(c ? c.name : '(unknown customer)') });
+  });
+  return out;
+}
+/* VIEWSEE-2 - 「누가 봤나」 한 칸. 이름이 길어서 셋만 보이고 나머지는 +N,
+   마우스를 올리면 전부 보인다 (title). */
+function wvWhoHtml(names){
+  const a = (names || []).filter(Boolean);
+  if(!a.length) return '<span style="color:#cbd5e1;">\u2014</span>';
+  const head = a.slice(0, 3).join(' \u00b7 ');
+  const rest = a.length > 3 ? (' <b style="color:#b45309;">+' + (a.length - 3) + '</b>') : '';
+  return '<span title="' + esc(a.join(', ')) + '">' + esc(head) + rest + '</span>';
+}
+function wvTopHtml(days){
+  const since = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+  const rows = wvAllRows().filter(function(x){ return x.at >= since && x.st; });
+  /* ⚠ 스타일로 묶는다. 색마다 나누면 「열었다(색 없음)」 줄이 따로 생겨 숫자가 쪼개진다. */
+  const g = {};
+  rows.forEach(function(x){
+    if(!g[x.st]) g[x.st] = { st:x.st, custs:{}, hits:0, cart:0, cols:{} };
+    const v = g[x.st];
+    v.hits++;
+    if(x.kind === 'cart') v.cart++;
+    if(x.key) v.custs[x.key] = x.name;
+    if(x.color) v.cols[x.color] = (v.cols[x.color] || 0) + 1;
+  });
+  const list = Object.keys(g).map(function(k){
+    const v = g[k];
+    v.nCust = Object.keys(v.custs).length;
+    v.who = Object.keys(v.custs).map(function(k){ return v.custs[k]; });
+    const cs = Object.keys(v.cols).sort(function(a, b){ return v.cols[b] - v.cols[a]; });
+    v.topCol = cs.length ? (cs[0] + (cs.length > 1 ? (' +' + (cs.length - 1)) : '')) : '';
+    return v;
+  }).sort(function(a, b){ return (b.nCust - a.nCust) || (b.hits - a.hits); });
+  if(!list.length) return '<div class="muted" style="padding:8px 2px;font-size:11.5px;">Nothing in the last ' + days + ' days.</div>';
+  return '<table class="etbl" style="font-size:11.5px;"><thead><tr><th class="tl">Style</th><th class="tl">Colours they opened</th>'
+    + '<th class="tl">Who looked</th><th>Customers</th><th>Times</th><th>In cart</th></tr></thead><tbody>'
+    + list.slice(0, 20).map(function(v){
+        return '<tr><td class="tl" style="font-weight:800;font-family:Consolas,monospace;">' + esc(v.st) + '</td>'
+          + '<td class="tl" style="color:#475569;">' + esc(v.topCol || '\u2014') + '</td>'
+          + '<td class="tl" style="font-size:11px;color:#0f2a4a;">' + wvWhoHtml(v.who) + '</td>'
+          + '<td style="font-family:Consolas,monospace;font-weight:800;">' + v.nCust + '</td>'
+          + '<td style="font-family:Consolas,monospace;color:#64748b;">' + v.hits + '</td>'
+          + '<td style="font-family:Consolas,monospace;color:' + (v.cart ? '#b91c1c' : '#cbd5e1') + ';">' + (v.cart || '') + '</td></tr>';
+      }).join('')
+    + '</tbody></table>';
+}
+/* 많이 보는데 안 팔리는 것 - 거래처 둘 이상이 봤는데 산 고은 0 */
+function wvColdHtml(days){
+  const since = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+  const rows = wvAllRows().filter(function(x){ return x.at >= since && x.st && x.key; });
+  const g = {};
+  rows.forEach(function(x){
+    if(!g[x.st]) g[x.st] = { st:x.st, custs:{}, buyers:0 };
+    g[x.st].custs[x.key] = x.name;
+  });
+  const out = [];
+  Object.keys(g).forEach(function(st){
+    const ks = Object.keys(g[st].custs);
+    if(ks.length < 2) return;
+    let buyers = 0;
+    ks.forEach(function(k){ const b = wvBoughtMap(k); if(b[st] && b[st] >= since) buyers++; });
+    if(buyers === 0) out.push({ st:st, n:ks.length,
+      who: ks.map(function(k){ return g[st].custs[k]; }) });
+  });
+  out.sort(function(a, b){ return b.n - a.n; });
+  if(!out.length) return '<div class="muted" style="padding:8px 2px;font-size:11.5px;">Nothing — everything people look at is also selling.</div>';
+  return '<table class="etbl" style="font-size:11.5px;"><thead><tr><th class="tl">Style</th>'
+    + '<th class="tl">Who looked \u2014 call these</th><th>Customers</th><th>Ordered it</th></tr></thead><tbody>'
+    + out.slice(0, 20).map(function(v){
+        return '<tr><td class="tl" style="font-weight:800;font-family:Consolas,monospace;">' + esc(v.st) + '</td>'
+          + '<td class="tl" style="font-size:11px;color:#0f2a4a;">' + wvWhoHtml(v.who) + '</td>'
+          + '<td style="font-family:Consolas,monospace;font-weight:800;">' + v.n + '</td>'
+          + '<td style="font-weight:800;color:#b91c1c;">0</td></tr>';
+      }).join('')
+    + '</tbody></table>';
+}
+function wvCartAllHtml(){
+  const map = wvCustMap(), byCust = {};
+  (_wv || []).forEach(function(r){
+    if(r.kind !== 'cart') return;
+    const c = map[String(r.customer_id || '')]; if(!c) return;
+    if(!byCust[c.key]) byCust[c.key] = { name:c.name, rows:[] };
+    byCust[c.key].rows.push(r);
+  });
+  const out = [];
+  Object.keys(byCust).forEach(function(k){
+    const miss = wvOpenCart(byCust[k].rows, k);
+    if(miss.length) out.push({ name:byCust[k].name, miss:miss });
+  });
+  out.sort(function(a, b){ return b.miss.length - a.miss.length; });
+  if(!out.length) return '<div class="muted" style="padding:8px 2px;font-size:11.5px;">Nobody is sitting on a cart they never ordered.</div>';
+  return out.map(function(c){
+    return '<div style="margin-bottom:8px;">'
+      + '<div style="font-size:11.5px;font-weight:800;color:#0f2a4a;">' + esc(c.name)
+      + ' <span style="color:#b91c1c;">· ' + c.miss.length + '</span></div>'
+      + '<div style="font-size:11px;color:#475569;padding-left:9px;">'
+      + c.miss.slice(0, 8).map(function(x){
+          return esc(x.st) + (x.color ? (' ' + esc(x.color)) : '') + (x.qty ? (' · ' + x.qty + ' pcs') : '')
+               + ' <span style="color:#94a3b8;">(' + esc(x.at) + ')</span>';
+        }).join('<br>')
+      + '</div></div>';
+  }).join('');
+}
+function wvOpen(){
+  const ex = document.getElementById('modal-wv'); if(ex) ex.remove();
+  const div = document.createElement('div');
+  div.id = 'modal-wv';
+  div.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:140;display:flex;align-items:center;justify-content:center;';
+  div.innerHTML = '<div style="background:#fff;border-radius:12px;width:900px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">'
+    + '<div style="background:#0f2a4a;color:#fff;padding:11px 16px;font-weight:800;">👀 What customers are looking at'
+      + '<span style="float:right;cursor:pointer;" onclick="document.getElementById(\'modal-wv\').remove()">✕</span></div>'
+    + '<div id="wv-body" style="overflow-y:auto;flex:1;padding:12px 16px;">'
+      + '<div class="muted" style="padding:10px;">Loading…</div></div></div>';
+  document.body.appendChild(div);
+  if(typeof initModalDrag === 'function') initModalDrag(div);
+  wvLoad().then(function(){
+    const el = document.getElementById('wv-body'); if(!el) return;
+    if(_wv === null){
+      el.innerHTML = '<div class="muted" style="padding:10px;">Could not read the web activity'
+        + (_wvErr ? (' — ' + esc(_wvErr)) : '') + '</div>';
+      return;
+    }
+    const sec = function(t, sub, body){
+      return '<div style="margin-bottom:16px;">'
+        + '<div style="font-size:12px;font-weight:800;color:#0f2a4a;">' + t
+        + (sub ? ('<span style="font-weight:600;color:#94a3b8;"> · ' + sub + '</span>') : '') + '</div>'
+        + '<div style="margin-top:5px;">' + body + '</div></div>';
+    };
+    el.innerHTML =
+        '<div style="font-size:11px;color:#64748b;margin-bottom:10px;">'
+      +   'Only what logged-in customers do on the shop. Staff are never counted. Nothing here changes any price, order or stock.'
+      + '</div>'
+      + sec('🔥 Most looked at', 'last 30 days · by how many customers', wvTopHtml(30))
+      + sec('❄ Looked at but not selling', 'two or more customers looked, nobody ordered it · last 30 days', wvColdHtml(30))
+      + sec('🛒 Put in the cart but never ordered', 'last ' + WV_DAYS + ' days · orders from the website AND from POs are both counted',
+            wvCartAllHtml());
+  });
+}
+
 const TPD_KEY = 'tp_done';
 let _tpDone = null;          /* null = 아직 못 읽음 */
 
@@ -53665,6 +53949,8 @@ function cmDetailPane(name){
     + '<div style="display:flex;gap:14px;margin-bottom:14px;flex-wrap:wrap;">'
       + topTbl('🏆 Top styles', bought.styles, 'Style') + topTbl('🎨 Top style · color · size', bought.skus, 'SKU')
     + '</div>'
+    /* VIEWSEE-1 - 무엇을 보고 있나 (사간 것 바로 아래) */
+    + '<div style="margin-bottom:14px;">' + wvCustBlockHtml(name) + '</div>'
     /* 최근 인보이스 */
     + '<div style="font-size:11px;font-weight:800;color:#0f2a4a;margin-bottom:5px;">🧾 Recent invoices</div>'
     + (rows.length ? '<table class="etbl" style="font-size:11px;margin-bottom:12px;"><thead><tr><th class="tl">Invoice #</th><th>Date</th><th>Due</th><th class="tl">PO</th><th>WH</th><th>Total</th><th>Balance</th><th></th></tr></thead><tbody>'
@@ -54881,12 +55167,14 @@ function pshField(st, sz){
 /* ⭐⭐⭐ PSHIST2-1 - 「어느 오더가 지금 열린 거래처 것인가」 판정은 **여기 한 군데뿐**이다.
    전에는 psHistScan 안에만 있었는데, 스타일별 이력도 같은 판정이 필요해서 빼냈다.
    두 군데 적으면 반드시 어꺋난다. 단가가 있는 줄만 돌려준다. */
-function psOrderWalk(fn){
-  if(!_psGk || !Array.isArray(savedCache)) return;
+/* VIEWSEE-1 - 어느 거래처든 훑을 수 있게 열쇠를 받는다.
+   psOrderWalk 은 지금 열린 거래처로 이걸 부른다 - 판정은 여기 한 군데다. */
+function psOrderWalkFor(gk, fn){
+  if(!gk || !Array.isArray(savedCache)) return;
   savedCache.forEach(function(r){
     const m = r.meta || {};
     const nm = custCanon(m.cust); if(!nm) return;
-    if(custKey(custGroupName(nm)) !== _psGk) return;
+    if(custKey(custGroupName(nm)) !== gk) return;
     const d = String(m.date || r.savedAt || '').slice(0, 10);
     (r.whs || []).forEach(function(wh){
       salesLines(r, wh).forEach(function(l){
@@ -54900,6 +55188,7 @@ function psOrderWalk(fn){
     });
   });
 }
+function psOrderWalk(fn){ psOrderWalkFor(_psGk, fn); }
 /* 지금 열린 거래처의 지난 오더를 훑어 **제안 목록**을 만든다. 아무것도 안 쓴다. */
 /* PSTIER-6 - 가격표에서 손으로 정한 차례(PSORDER-1)를 **번호: 스타일** 지도로 만든다.
    ⭐ 차례를 정하는 곳은 여기 한 군데다 - 창마다 따로 정하면 반드시 어긋난다.
