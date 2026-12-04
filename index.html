@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1461</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1462</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -42839,6 +42839,119 @@ async function tpushApply(){
     alert('⚠ Stopped: ' + (e.message || e) + '\n\nSome lines may already be in. Press "Check again" to see what is left.');
   }
 }
+/* ====== TPALL-1 - WEBSITE / TIER 3 / TIER 2 / TIER 1 / BEST 를 한 장에 ======
+   화면 표와 똑같은 차례, 똑같은 숫자를 쓴다 (판정하는 곳을 새로 만들지 않는다).
+   원가와 마진이 같이 나오므로 이것은 사내용이다 - 거래처에 보내는 장이 아니다. */
+function tpAllLines(){
+  const out = [];
+  if(!_tp) return out;
+  const byId = {};
+  (_costRows || []).forEach(function(r){ byId[String(r.style_number).trim()] = r; });
+  const put = function(r, kidRow){
+    const sty = String(r.style_number).trim();
+    const fld = tpFieldOf(r, kidRow);
+    const vals = TP_LEVELS.map(function(p){
+      const v = tpVal(sty, p[0], fld);
+      return (v === '' || !(Number(v) > 0)) ? null : Number(v);
+    });
+    /* 다섯 등급 모두 빈 줄은 안 찍는다 */
+    if(!vals.some(function(v){ return v != null; })) return;
+    const c = tpCostOf(r, kidRow);
+    out.push({ st: sty, kidRow: !!kidRow, desc: String(r.description || ''),
+               sizes: tpSizeLbl(r, kidRow), cost: c ? c.avg : null, vals: vals });
+  };
+  const seen = {};
+  const one = function(r){
+    const sty = String(r.style_number).trim();
+    if(seen[sty]) return;
+    seen[sty] = 1;
+    put(r, false);
+    if(tpIsKid(r)) put(r, true);
+  };
+  psSheetOrder().forEach(function(k){
+    if(psIsGap(k)){
+      if(out.length && out[out.length - 1] !== '-') out.push('-');     /* 묶음 사이 빈 줄 */
+      return;
+    }
+    const r = byId[k];
+    if(r) one(r);
+  });
+  (_costRows || []).forEach(one);                                      /* 차례에 없던 것은 뒤에 */
+  while(out.length && out[out.length - 1] === '-') out.pop();
+  return out;
+}
+function tpAllCount(){ return tpAllLines().filter(function(x){ return x !== '-'; }).length; }
+function tpAllDocHtml(){
+  const lines = tpAllLines();
+  if(!lines.filter(function(x){ return x !== '-'; }).length){
+    showToast('⚠ No style has a tier price yet'); return null;
+  }
+  const dash = '<span style="color:#cbd5e1;">&mdash;</span>';
+  const money = function(v){ return (v == null) ? dash : '$' + Number(v).toFixed(2); };
+  const dateStr = new Date().toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' });
+  const HTH = 'padding:5px 6px;color:#fff;font-size:9.5px;font-weight:700;';
+  const TD  = 'padding:3px 6px;font-size:10px;';
+  const NC = 3 + TP_LEVELS.length;
+  let nSty = 0, body = '';
+  lines.forEach(function(x){
+    if(x === '-'){
+      body += '<tr><td colspan="' + NC + '" style="padding:0;height:7px;background:#eef2f7;'
+            + 'border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1;"></td></tr>';
+      return;
+    }
+    if(!x.kidRow) nSty++;
+    body += '<tr style="border-bottom:1px solid #e5e7eb;' + (x.kidRow ? 'background:#fafbfc;' : '') + '">'
+      + '<td style="' + TD + 'font-family:monospace;font-weight:700;">' + (x.kidRow ? '' : esc(x.st)) + '</td>'
+      + '<td style="' + TD + '">'
+        + (x.kidRow ? '<span style="color:#94a3b8;">↳ same style, smaller sizes</span>' : esc(x.desc))
+        + '</td>'
+      + '<td style="' + TD + 'color:#64748b;white-space:nowrap;">' + esc(x.sizes) + '</td>';
+    x.vals.forEach(function(v, i){
+      const best = (TP_LEVELS[i][0] === 'best');
+      body += '<td style="' + TD + 'text-align:right;white-space:nowrap;'
+        + (best ? 'background:#f0fdf4;font-weight:800;color:#047857;' : 'color:#0f2a4a;') + '">'
+        + money(v) + '</td>';
+    });
+    body += '</tr>';
+  });
+  const cols = '<colgroup><col style="width:8%"><col style="width:38%"><col style="width:9%">'
+    + TP_LEVELS.map(function(){ return '<col style="width:9%">'; }).join('')
+    + '</colgroup>';
+  const head = '<thead style="display:table-header-group;"><tr style="background:#0f2744;">'
+    + '<th style="' + HTH + 'text-align:left;">Style #</th>'
+    + '<th style="' + HTH + 'text-align:left;">Description</th>'
+    + '<th style="' + HTH + 'text-align:left;">Sizes</th>'
+    + TP_LEVELS.map(function(p){
+        return '<th style="' + HTH + 'text-align:right;'
+             + (p[0] === 'best' ? 'background:#047857;' : '') + '">' + p[1] + '</th>';
+      }).join('')
+    + '</tr></thead>';
+  const nAll = lines.filter(function(x){ return x !== '-'; }).length;
+  return '<div style="font-family:Arial,Helvetica,sans-serif;max-width:820px;margin:0 auto;color:#111;">'
+    + '<table width="100%" cellpadding="0" cellspacing="0" style="border-bottom:2px solid #0f2744;"><tr>'
+      + '<td style="padding:2px 0 8px;"><div style="font-size:21px;font-weight:900;letter-spacing:2px;color:#0f2744;">PACIFIC SPORTS INC</div></td>'
+      + '<td style="padding:2px 0 8px;text-align:right;vertical-align:top;">'
+        + '<div style="font-size:17px;font-weight:800;letter-spacing:2px;color:#1a56a0;">ALL TIER PRICES</div>'
+        + '<div style="font-size:11px;color:#6b7280;">' + esc(dateStr) + '</div></td>'
+    + '</tr></table>'
+    + '<div style="font-size:10.5px;color:#6b7280;margin:9px 0 7px;line-height:1.5;">'
+      + 'A blank box means <b>not decided yet</b> — it is not zero. '
+      + '<b>' + nAll + '</b> line' + (nAll === 1 ? '' : 's') + ' · <b>' + nSty + '</b> style'
+      + (nSty === 1 ? '' : 's') + '</div>'
+    + '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;table-layout:fixed;">'
+      + cols + head + '<tbody>' + body + '</tbody></table></div>';
+}
+function tpAllPrint(){
+  const h = tpAllDocHtml();
+  if(h) printDocHtml(h, 'PACIFIC SPORTS - ALL TIER PRICES');
+}
+async function tpAllPdf(){
+  const h = tpAllDocHtml();
+  if(!h) return;
+  const btn = document.getElementById('tp-all-pdf');
+  await downloadPdfHtml(h, 'PACIFICSPORTS-ALL-TIER-PRICES.pdf', btn || null, null,
+                        'Volume Pricing Available');
+}
 function tpSheetBarHtml(){
   const lvl = tpSheetLevel();
   let h = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 2px;'
@@ -42857,6 +42970,16 @@ function tpSheetBarHtml(){
     + ' style="margin-left:14px;background:#eef2ff;color:#3730a3;border-color:#c7d2fe;font-weight:800;">\uD83D\uDCE4 Apply to customers</button>';
   h += '<span style="font-size:11px;color:#9ca3af;">Same sheet we send customers \u2014 only the styles that have a price at that level. '
     + '2XL +$0.60 \u00b7 3XL +$1.20 \u00b7 4XL +$2.00 \u00b7 5XL +$3.20 are added the same way.</span>';
+  /* TPALL-1 - 다섯 등급을 한 장에 (사내용 - 원가와 마진이 같이 나온다) */
+  h += '<div style="flex-basis:100%;height:0;"></div>';
+  h += '<b style="font-size:12px;color:#0f2a4a;">\u{1F4CB} All five tiers on one sheet</b>';
+  h += '<button class="btn btn-sm" onclick="tpAllPrint()"'
+    + ' style="background:#0f2a4a;color:#fff;border-color:#0f2a4a;font-weight:800;">\u{1F5A8} Print</button>';
+  h += '<button class="btn btn-sm" id="tp-all-pdf" onclick="tpAllPdf()"'
+    + ' style="background:#065f46;color:#fff;border-color:#065f46;font-weight:800;">⬇ Download PDF</button>';
+  h += '<span id="tp-all-n" style="font-size:11.5px;color:#6b7280;"></span>';
+  h += '<span style="font-size:11px;color:#9ca3af;">All five levels side by side — no cost, no margin. '
+    + 'Only the lines that have a price at one of the five levels.</span>';
   h += '</div>';
   return h;
 }
@@ -42866,6 +42989,12 @@ function tpSheetBarSync(){
   const lvl = tpSheetLevel();
   const n = tpSheetCount(lvl);
   el.innerHTML = '<b>' + n + '</b> style' + (n === 1 ? '' : 's') + ' will print';
+  /* TPALL-1 - 한 장 서류의 줄 수도 같이 */
+  const ae = document.getElementById('tp-all-n');
+  if(ae){
+    const na = tpAllCount();
+    ae.innerHTML = '<b>' + na + '</b> line' + (na === 1 ? '' : 's') + ' on the one-sheet';
+  }
 }
 /* ══════ CCAVG-1 - New cost / Previous cost 의 평균 ══════
    모두 한 군데에서 센다. 밑줄의 Average % 도 이것을 부른다. */
