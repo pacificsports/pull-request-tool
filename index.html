@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1463</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1465</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -56046,6 +56046,18 @@ function pshLogVal(field, v){
   }
   return esc(String(v));
 }
+/* PSHLOGPCT-1 - PRICE SHEET CHANGES: show how big the change was.
+   Only for the money fields, and only when both sides are a real price
+   (a blank side has no percentage). Reuses psHistPctHtml so the arrows and
+   the colours match the band table above. */
+function pshLogPct(field, oldV, newV){
+  try{
+    if(!PSHLOG_MONEY[field]) return '';
+    const a = Number(oldV), b = Number(newV);
+    if(!(a > 0) || !(b > 0)) return '';
+    return psHistPctHtml(a, b);
+  }catch(e){ return ''; }
+}
 async function psStyLogLoad(style){
   const box = document.getElementById('psh-log'); if(!box) return;
   const ps = _imsPS[_psGk];
@@ -56076,10 +56088,11 @@ async function psStyLogLoad(style){
       + '<td style="text-align:right;color:#64748b;">' + pshLogVal(x.field, x.old_value) + '</td>'
       + '<td style="color:#94a3b8;">\u2192</td>'
       + '<td style="text-align:left;">' + pshLogVal(x.field, x.new_value) + '</td>'
+      + '<td style="text-align:left;padding-left:9px;font-size:11px;">' + pshLogPct(x.field, x.old_value, x.new_value) + '</td>'
       + '<td class="tl" style="font-size:11px;color:#64748b;">' + esc(who) + '</td></tr>';
   }).join('');
   box.innerHTML = '<table class="etbl" style="font-size:11.5px;width:100%;"><thead><tr>'
-    + '<th>WHEN</th><th class="tl">WHAT</th><th colspan="3">WAS \u2192 NOW</th><th class="tl">WHO</th>'
+    + '<th>WHEN</th><th class="tl">WHAT</th><th colspan="4">WAS \u2192 NOW</th><th class="tl">WHO</th>'
     + '</tr></thead><tbody>' + body + '</tbody></table>' + note;
 }
 /* PSHPO-1 - 이력 창에서 PO 를 열면 그 창(z-index 150) 위로 올려야 보인다.
@@ -56088,6 +56101,101 @@ async function psViewPO(base){
   await viewSavedPO(base);
   const pv = $('po-viewer'); if(pv && pv.style.display !== 'none') pv.style.zIndex = 160;
   const tab = $('po-viewer-tab'); if(tab) tab.style.zIndex = 159;
+}
+/* ====== PSHCLEAN-1 - 「그 달에 제일 많이 판 값」이 그 달의 가격이다 ======
+   한 건짜리 예외 때문에 가격이 오간 것처럼 보이면 안 된다.
+   ⭐ 판정은 여기 한 군데다 - 그리는 쪽은 이 결과만 쓴다. */
+function psHistUsual(list){
+  const mo = {}, firstOf = {};
+  let first = '', lastD = '';
+  list.forEach(function(x){
+    const m = String(x.date).slice(0, 7), p = Number(x.price).toFixed(2);
+    mo[m] = mo[m] || {};
+    mo[m][p] = (mo[m][p] || 0) + (Number(x.qty) || 0);
+    if(!firstOf[p] || x.date < firstOf[p]) firstOf[p] = x.date;
+    if(!first || x.date < first) first = x.date;
+    if(x.date > lastD) lastD = x.date;
+  });
+  const months = Object.keys(mo).sort();
+  const usual = months.map(function(m){
+    const ps = Object.keys(mo[m]).sort(function(a, b){ return mo[m][b] - mo[m][a]; });
+    return { m: m, p: ps[0], qty: mo[m][ps[0]] };
+  });
+  const changes = [];
+  usual.forEach(function(u, i){
+    if(!i || usual[i - 1].p === u.p) return;
+    changes.push({ was: Number(usual[i - 1].p), now: Number(u.p), at: firstOf[u.p] || (u.m + '-01') });
+  });
+  /* 어느 달에도 그 달의 값이 아니었던 것 = 예외 (한두 건짜리 특별가) */
+  const was = {}; usual.forEach(function(u){ was[u.p] = 1; });
+  const odd = [];
+  const oddBy = {};
+  list.forEach(function(x){
+    const p = Number(x.price).toFixed(2);
+    if(was[p]) return;
+    if(!oddBy[p]){ oddBy[p] = { p: Number(p), qty: 0, n: 0, last: '' }; odd.push(oddBy[p]); }
+    oddBy[p].qty += (Number(x.qty) || 0); oddBy[p].n++;
+    if(x.date > oddBy[p].last) oddBy[p].last = x.date;
+  });
+  odd.sort(function(a, b){ return b.qty - a.qty; });
+  let qty = 0; list.forEach(function(x){ qty += (Number(x.qty) || 0); });
+  return { now: usual.length ? Number(usual[usual.length - 1].p) : null,
+           since: changes.length ? changes[changes.length - 1].at : first,
+           first: first, last: lastD, qty: qty, months: usual, changes: changes, odd: odd };
+}
+function psHistPctHtml(was, now){
+  if(!(was > 0) || !(now > 0)) return '';
+  const d = (now / was - 1) * 100;
+  if(Math.abs(d) < 0.05) return '';
+  const up = d > 0;
+  return '<b style="color:' + (up ? '#b91c1c' : '#047857') + ';">'
+       + (up ? '▲ +' : '▼ ') + d.toFixed(1) + '%</b>';
+}
+/* 한 칸(가격 띠)의 줄 하나 */
+function psHistBandRow(f, list, sheetVal){
+  const u = psHistUsual(list);
+  const money = function(v){ return '$' + Number(v).toFixed(2); };
+  const sheetOk = (sheetVal != null && sheetVal !== '' && Number(sheetVal) > 0);
+  const gap = (sheetOk && u.now > 0 && Math.abs(Number(sheetVal) - u.now) >= 0.005)
+    ? ('<div style="font-size:10.5px;margin-top:1px;">' + psHistPctHtml(u.now, Number(sheetVal))
+       + ' <span style="color:#94a3b8;">vs what they pay</span></div>') : '';
+  let ch = '';
+  if(u.changes.length){
+    ch = u.changes.slice().reverse().map(function(c){
+      return '<div style="padding:2px 0;white-space:nowrap;">'
+        + '<span style="font-family:Consolas,monospace;color:#64748b;font-size:11px;">' + esc(c.at) + '</span>'
+        + ' &nbsp;<span style="font-family:Consolas,monospace;color:#94a3b8;">' + money(c.was) + '</span>'
+        + ' <span style="color:#cbd5e1;">→</span> '
+        + '<b style="font-family:Consolas,monospace;">' + money(c.now) + '</b>'
+        + ' &nbsp;' + psHistPctHtml(c.was, c.now) + '</div>';
+    }).join('');
+  } else {
+    ch = '<div style="color:#94a3b8;font-size:11.5px;padding:2px 0;">no change since '
+       + esc(u.first) + '</div>';
+  }
+  if(u.odd.length){
+    ch += '<div style="margin-top:3px;font-size:10.5px;color:#b45309;">ⓘ also billed '
+       + u.odd.slice(0, 3).map(function(o){
+           return '<b style="font-family:Consolas,monospace;">' + money(o.p) + '</b> ('
+             + o.n + ' line' + (o.n === 1 ? '' : 's') + ', ' + o.qty.toLocaleString()
+             + ' pcs, last ' + esc(o.last) + ')';
+         }).join(' · ')
+       + (u.odd.length > 3 ? (' · +' + (u.odd.length - 3) + ' more') : '')
+       + ' <span style="color:#94a3b8;">— one-off, not the running price</span></div>';
+  }
+  return '<tr>'
+    + '<td class="tl" style="white-space:nowrap;vertical-align:top;padding-top:8px;">'
+      + '<b style="color:#0f2a4a;">' + esc(PSH_LBL[f] || f) + '</b>'
+      + '<div style="font-weight:400;font-size:10.5px;color:#64748b;margin-top:1px;">sheet '
+      + (sheetOk ? ('<b style="font-family:Consolas,monospace;">' + money(sheetVal) + '</b>')
+                 : '<span style="color:#b45309;">not on the sheet</span>') + '</div>' + gap + '</td>'
+    + '<td style="white-space:nowrap;vertical-align:top;padding-top:8px;">'
+      + (u.now > 0 ? ('<b style="font-family:Consolas,monospace;font-size:15px;color:#0f2a4a;">'
+                      + money(u.now) + '</b>') : '—')
+      + '<div style="font-size:10.5px;color:#94a3b8;margin-top:1px;">since ' + esc(u.since)
+      + ' · ' + u.qty.toLocaleString() + ' pcs</div></td>'
+    + '<td class="tl" style="vertical-align:top;padding-top:6px;">' + ch + '</td>'
+    + '</tr>';
 }
 function psStyHistOpen(st){
   const style = String(st || '').trim();
@@ -56101,32 +56209,11 @@ function psStyHistOpen(st){
                  'price_toddler','price_juvy','price_youth','price_2t'];
   const fields = ORDER.filter(function(f){ return track[f] && track[f].length; });
 
-  /* 칸별 띄 - 왼쪽이 예날, 오른쪽이 최근. 대비 올랐나 내렸나를 같이 적는다 */
+  /* PSHCLEAN-1 - 띠 대신 「값이 실제로 바뀐 지점」만. 판정은 psHistUsual 한 군데다. */
+  const byField = {};
+  rows.forEach(function(x){ const f = pshField(x.st, x.size); (byField[f] = byField[f] || []).push(x); });
   const trackHtml = fields.length ? fields.map(function(f){
-    const steps = track[f];
-    const chips = steps.map(function(sp, i){
-      const prev = i ? steps[i - 1].price : null;
-      const dir = prev == null ? '' : (sp.price > prev + 0.005
-        ? '<span style="color:#b91c1c;font-weight:800;">\u25b2</span> '
-        : (sp.price < prev - 0.005 ? '<span style="color:#047857;font-weight:800;">\u25bc</span> ' : ''));
-      const span = (sp.from === sp.to) ? sp.from : (sp.from + ' \u2192 ' + sp.to);
-      const last = (i === steps.length - 1);
-      return '<span style="display:inline-block;border:1px solid ' + (last ? '#1d4ed8' : '#d8dee6')
-        + ';border-radius:7px;padding:3px 9px;margin:2px 4px 2px 0;background:' + (last ? '#eff6ff' : '#fff') + ';">'
-        + dir + '<b style="font-family:Consolas,monospace;font-size:13px;">' + money(sp.price) + '</b>'
-        + ' <span style="color:#64748b;font-size:10.5px;">' + esc(span) + '</span>'
-        + ' <span style="color:#94a3b8;font-size:10.5px;">' + sp.qty.toLocaleString() + ' pcs</span></span>';
-    }).join('');
-    const now = cur[f];
-    const nowTxt = (now == null || now === '' || !(Number(now) > 0))
-      ? '<span style="color:#b45309;">not on the sheet</span>'
-      : ('<b style="font-family:Consolas,monospace;">' + money(now) + '</b>');
-    const lastSold = track[f][track[f].length - 1].price;
-    const gap = (Number(now) > 0 && Math.abs(Number(now) - lastSold) >= 0.005)
-      ? ' <span style="color:#b91c1c;font-size:10.5px;font-weight:700;">\u26a0 sheet and last sold differ</span>' : '';
-    return '<tr><td class="tl" style="white-space:nowrap;font-weight:800;color:#0f2a4a;vertical-align:top;padding-top:9px;">'
-      + esc(PSH_LBL[f] || f) + '<div style="font-weight:400;font-size:10.5px;color:#64748b;">sheet ' + nowTxt + gap + '</div></td>'
-      + '<td class="tl">' + chips + '</td></tr>';
+    return psHistBandRow(f, byField[f] || [], cur[f]);
   }).join('') : '';
 
   /* 아래는 낱장 목록 - 새 것부터 */
@@ -56160,10 +56247,12 @@ function psStyHistOpen(st){
       + '<button class="btn btn-sm" style="margin-left:auto;background:transparent;color:#cbd5e1;border-color:#475569;" '
       + 'onclick="document.getElementById(\'modal-psstyh\').remove()">\u2715</button></div>'
     + '<div style="padding:10px 16px 0;font-size:11.5px;color:#64748b;">'
-      + 'What this customer was actually charged, taken from past orders. The price sheet is not a record \u2014 it only keeps one number per style.</div>'
+      + 'What this customer actually pays, taken from past orders. <b>A price counts as changed only when the new number '
+      + 'became the usual one</b> \u2014 a one-off deal on a single PO is listed separately, not as a change. '
+      + 'The price sheet is not a record; it only keeps one number per style.</div>'
     + '<div style="flex:1;overflow:auto;padding:10px 16px 14px;">'
       + (fields.length
-        ? ('<table class="etbl" style="font-size:12px;width:100%;"><thead><tr><th class="tl" style="width:150px;">PRICE BAND</th><th class="tl">OLDEST \u2192 NEWEST</th></tr></thead><tbody>' + trackHtml + '</tbody></table>')
+        ? ('<table class="etbl" style="font-size:12px;width:100%;"><thead><tr><th class="tl" style="width:150px;">PRICE BAND</th><th class="tl" style="width:130px;">PRICE NOW</th><th class="tl">WHEN IT CHANGED</th></tr></thead><tbody>' + trackHtml + '</tbody></table>')
         : '<div class="muted" style="padding:16px 2px;">No past order has a price for this style yet.</div>')
       + '<div style="margin-top:18px;font-weight:800;font-size:12px;color:#0f2a4a;">Price sheet changes</div>'
       + '<div id="psh-log" style="margin-top:5px;"><span class="muted">Loading\u2026</span></div>'
