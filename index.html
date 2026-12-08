@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1465</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1466</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -40777,7 +40777,11 @@ function wpRender(filter){
   const kidTab = (_wpTab === 'KIDS');
   if(note) note.innerHTML = kidTab
     ? '한 스타일은 <b>자기 계열 칸 하나</b>만 쓴다 — 거래처 가격표(Price Sheet)와 같은 칸이다. 회색은 그 스타일에 없는 사이즈.'
-    : '기본가를 고치면 큰사이즈가 규칙대로 따라온다 — <b>' + esc(wpLadderText()) + '</b> <span id="wp-off" style="color:#b45309;font-weight:700;"></span>';
+    : '큰사이즈는 규칙대로 따라온다 — <b>' + esc(wpLadderText()) + '</b> <span id="wp-off" style="color:#b45309;font-weight:700;"></span>';
+  /* WEBTIER-1 - say where the locked numbers are set */
+  if(note) note.innerHTML += '<div style="margin-top:3px;color:#475569;">'
+    + (kidTab ? 'The kids prices are' : 'Base is')
+    + ' set on the <b>Price Tier</b> sheet, WEBSITE row \u2014 change it there and this follows.</div>';
   const f = String(filter||'').trim().toLowerCase();
   const rows = (_wpRows||[]).filter(r=> kidTab === wpIsKid(r)).filter(r=> !f
     || String(r.style_number).toLowerCase().indexOf(f) >= 0
@@ -40790,6 +40794,16 @@ function wpRender(filter){
       + '</tr>';
   const inpTd = (sn, c, wide) => {
     const v = wpEff(sn, c);
+    /* WEBTIER-1 - these five now come from the Price Tier sheet (WEBSITE row).
+       One number must live in one place, so they are shown here, not typed here.
+       2XL-5XL stay editable - those are this screen's own job. */
+    if(TPWEB_FLD[c]){
+      return '<td style="white-space:nowrap;padding:1px 6px;text-align:right;background:#f8fafc;'
+        + 'font-family:Consolas,monospace;color:'+(v!=null?'#334155':'#cbd5e1')+';" '
+        + 'title="Set on the Price Tier sheet, WEBSITE row">'
+        + (v!=null ? ('$'+v.toFixed(2)) : '\u2014')
+        + ' <span style="font-size:9px;color:#94a3b8;">\u{1F512}</span></td>';
+    }
     return '<td style="white-space:nowrap;padding:1px 4px;'+(v==null?'background:#fef9c3;':'')+'">'
       + (wide ? '<span style="color:#94a3b8;">$</span> ' : '')
       + '<input id="wp-'+esc(sn)+'-'+c+'" class="num" value="'+(v!=null?v.toFixed(2):'')+'" placeholder="—"'
@@ -43072,8 +43086,59 @@ async function tpLivePush(sty, lvl, fld, v){
   return { custs: custs.length, made: made, fixed: fixed, kept: kept, cleared: cleared };
 }
 /* 한 줄씩 차례로 - 칸을 빨리 넘겨도 겹치지 않는다 */
+/* ========== WEBTIER-1 . WEBSITE deunggeub-eun web gibonga pyo-reul gochinda ==========
+   [stated] 2026-12-08: "price tier에서 website가격 고치면 저기도 고쳐지고 웹싸이트도"
+
+   웹사이트가 가격을 고르는 순서는 두 단계뿐이다 (pacific-data.js _listPrice):
+     1) 그 거래처 가격표(customer_prices) 에 값이 있으면 그것
+     2) 없으면 웹 기본가(style_prices)
+   tier_prices 는 웹사이트가 한 번도 안 읽는다.
+
+   그래서 WEBSITE 줄만은 거래처 가격표로 퍼뜨리지 않고 style_prices 한 군데만 고친다.
+   값이 적히는 곳이 하나여야 두 숫자가 갈라지지 않는다. 등급이 WEBSITE 인 거래처는
+   가격표가 비어 있으면 2) 로 흘러내려가 똑같은 값을 본다.
+
+   주의: 큰사이즈 추가금은 WP_LADDER 를 그냥 믿으면 안 된다. Web Price 화면을 한 번도
+   안 열었으면 그 변수가 붙박이 기본값(0.60/0.80/1.20/2.20)이라 화면에 보이는 숫자와
+   다르다. 그래서 쓰기 전에 pr_config 에서 다시 읽는다. */
+const TPWEB_FLD = { base_price:1, price_2t:1, price_youth:1, price_juvy:1, price_toddler:1 };
+async function tpWebPush(sty, fld, v){
+  if(!TPWEB_FLD[fld]) return null;
+  if(!(Number(v) > 0)) return null;                     /* 빈 칸은 안 퍼뜨린다 */
+  const nv = Math.round(Number(v) * 100) / 100;
+  const g = await sbFetch('/rest/v1/style_prices?select=*&style_number=eq.' + encodeURIComponent(sty));
+  if(!g.ok) throw new Error('web price read HTTP ' + g.status);
+  const had = (await g.json())[0] || null;
+  const row = { style_number: String(sty) };
+  if(had) Object.keys(had).forEach(function(k){ if(k !== 'updated_at') row[k] = had[k]; });
+  row[fld] = nv;
+  let ladder = 0;
+  if(fld === 'base_price'){
+    try{ await wpLadderLoad(); }catch(e){}
+    const want = wpLadderFor(nv);
+    if(want) WP_LADDER_ORDER.forEach(function(c){ row[c] = want[c]; ladder++; });
+  }
+  row.updated_at = new Date().toISOString();
+  const r = await sbFetch('/rest/v1/style_prices?on_conflict=style_number', { method:'POST',
+    headers:{ 'Content-Type':'application/json', Prefer:'resolution=merge-duplicates,return=representation' },
+    body: JSON.stringify([row]) });
+  if(!r.ok) throw new Error('web price write HTTP ' + r.status);
+  const back = await r.json();
+  /* 200 이어도 0줄일 수 있다 */
+  if(!Array.isArray(back) || back.length !== 1) throw new Error('web price changed ' + (back ? back.length : 0) + ' rows');
+  try{ _wpBase[String(sty)] = back[0]; }catch(e){}
+  return { made: had ? 0 : 1, fixed: had ? 1 : 0, ladder: ladder };
+}
 function tpLiveQueue(sty, lvl, fld, v){
   _tpLiveQ = _tpLiveQ.then(function(){
+    /* WEBTIER-1 - WEBSITE 는 거래처 가격표가 아니라 웹 기본가 표로 간다 */
+    if(String(lvl) === 'website'){
+      return tpWebPush(sty, fld, v).then(function(w){
+        if(!w) return;
+        showToast('\u{1F310} Web price updated - the website shows this now'
+          + (w.ladder ? ' \u00b7 2XL-5XL recalculated' : ''));
+      });
+    }
     return tpLivePush(sty, lvl, fld, v).then(function(out){
       if(!out) return;
       const n = out.made + out.fixed;
@@ -43087,7 +43152,9 @@ function tpLiveQueue(sty, lvl, fld, v){
       showToast(t);
     });
   }).catch(function(e){
-    showToast('⚠ The tier price was saved, but the customer sheets did not update: ' + (e.message || e));
+    showToast('⚠ The tier price was saved, but '
+      + (String(lvl) === 'website' ? 'the web price did not update: ' : 'the customer sheets did not update: ')
+      + (e.message || e));
   });
   return _tpLiveQ;
 }
