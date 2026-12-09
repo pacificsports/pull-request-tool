@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1468</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1469</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -26672,6 +26672,82 @@ function waPick(id, v){
   if(m) m.textContent = '';
 }
 
+/* ===== WATIER-1 - approve 할 때 가격 등급을 같이 정한다 =====
+   [stated] 2026-12-09 하윤: "새로 sign up하는 사람들은 approve해줄때
+   우리가 price tier를 결정해줄수있게 하고"
+
+   등급을 고르면 ① 거래처 카드에 priceTier 가 적히고
+   ② 그 등급 가격이 그 거래처 가격표(customer_prices)로 들어간다.
+   이미 값이 있는 스타일은 건드리지 않는다 - 덮어쓰는 것은
+   Price Tier 화면의 Apply 가 할 일이다. */
+function waTierPick(id, v){
+  const r = (_webAppsAll||[]).find(x => String(x.id) === String(id));
+  if(r) r._tier = v;
+}
+function waTierSelHtml(r){
+  const cur  = String(r._tier || '');
+  const opts = ['<option value="">' + '\u2014 pick a price tier \u2014' + '</option>'].concat(
+    custTierLevels().map(function(x){
+      return '<option value="' + x[0] + '"' + (cur === x[0] ? ' selected' : '') + '>' + x[1] + '</option>';
+    })).join('');
+  return '<div style="display:flex;align-items:center;gap:8px;margin-top:7px;flex-wrap:wrap;">'
+    + '<span style="font-size:11px;font-weight:800;color:#64748b;white-space:nowrap;">Price tier</span>'
+    + '<select onchange="waTierPick(\'' + esc(String(r.id)) + '\',this.value)"'
+    + ' style="flex:1;min-width:240px;max-width:430px;padding:6px 9px;border:1px solid #cbd5e1;'
+    + 'border-radius:8px;font-size:12px;background:#fff;font-weight:800;">' + opts + '</select>'
+    + '<span style="font-size:10.5px;color:#94a3b8;">this is the price they see when they log in</span>'
+    + '</div>';
+}
+
+/* 그 거래처 가격표에 등급 가격을 넣는다. 있는 스타일은 건너뛴다. */
+async function waTierFill(cid, lvl){
+  if(!cid || !lvl) return { made: 0, skipped: 0 };
+  if(!_tp) await tpLoad();
+  if(!_tp) throw new Error('the tier table did not load');
+  if(!(_costRows && _costRows.length)) await costFetch();
+  if(!(_costRows && _costRows.length)) throw new Error('the style list did not load');
+
+  const g = await sbFetch('/rest/v1/customer_prices?select=style_number&customer_id=eq.'
+    + encodeURIComponent(cid) + '&limit=5000');
+  if(!g.ok) throw new Error('price sheet HTTP ' + g.status);
+  const had = {};
+  (await g.json()).forEach(function(p){ had[String(p.style_number).trim()] = 1; });
+
+  const num = function(v){ return (v == null || v === '' || isNaN(parseFloat(v))) ? null : Math.round(parseFloat(v) * 100) / 100; };
+  const PF  = ['base_price','price_2t','price_youth','price_juvy','price_toddler'];
+  const rows = [];
+  let skipped = 0;
+  (_costRows || []).forEach(function(r){
+    const st = String(r.style_number || '').trim();
+    if(!st) return;
+    const t = (_tp[st] || {})[lvl]; if(!t) return;
+    if(had[st]){ skipped++; return; }
+    const row = { customer_id: cid, style_number: st,
+                  description: String(r.description || ''), included: false };
+    PF.forEach(function(f){ row[f] = (f === 'base_price') ? 0 : null; });   /* base_price 는 NOT NULL */
+    let any = 0;
+    tpTierFieldsOf({ category: r.category }).forEach(function(f){
+      const nv = num(t[f]); if(nv == null || nv <= 0) return;
+      row[f] = nv; any++;
+    });
+    if(any) rows.push(row);
+  });
+
+  let made = 0;
+  for(let i = 0; i < rows.length; i += 100){
+    const part = rows.slice(i, i + 100);
+    const w = await sbFetch('/rest/v1/customer_prices', { method:'POST',
+      headers:{ 'Content-Type':'application/json', Prefer:'return=representation' },
+      body: JSON.stringify(part) });
+    if(!w.ok) throw new Error('insert HTTP ' + w.status);
+    const j = await w.json();
+    if(!Array.isArray(j) || j.length !== part.length)
+      throw new Error('insert made ' + (j ? j.length : 0) + ' of ' + part.length);
+    made += j.length;
+  }
+  return { made: made, skipped: skipped };
+}
+
 function waAiBadge(ai){
   if(!ai) return '';
   if(ai.error) return '<div style="margin-top:8px;background:#fef2f2;color:#b91c1c;border-radius:8px;padding:7px 11px;font-size:11.5px;font-weight:700;">🤖 AI 검토 실패 — ' + esc(String(ai.error)) + '</div>';
@@ -26728,7 +26804,7 @@ function webAppsOpen(){
       +   'Tax ID ' + esc(r.resale_tax_id || '—') + ' · 창고 ' + esc(r.primary_warehouse || '—')
       + '</div>'
       + waAiBadge(r.ai_check)
-      + (waPending(r) ? waSelHtml(r) : '')
+      + (waPending(r) ? (waSelHtml(r) + waTierSelHtml(r)) : '')
       + '<div style="display:flex;gap:7px;margin-top:9px;flex-wrap:wrap;">'
       +   (r.tax_doc_path ? btn('📄 서류 보기', '#475569', "waDoc('" + id + "')") : '')
       +   (r.tax_doc_path ? btn('🤖 AI 검토', '#7c3aed', "waAi('" + id + "',this)") : '')
@@ -26801,7 +26877,12 @@ async function waApprove(id){
   const isNew = (pick === '@NEW');
   const name  = isNew ? String(r.company_name || '').trim() : pick;
   if(!name){ alert('회사명이 비어 있어 — 새 거래처로 만들 수가 없어.'); return; }
+  /* WATIER-1 - 등급을 같이 정한다. 안 고르면 가격이 안 보이니 막는다. */
+  const tier = String(r._tier || '');
+  if(!tier){ alert('Price tier 를 먼저 골라줘 — 등급을 안 정하면 그 거래처는 웹에서 가격을 못 봐.'); return; }
+  const tLbl = custTierLabel(tier) || tier;
   if(!confirm('승인할까?\n\n신청 : ' + (r.company_name||'') + '\n연결 : ' + (isNew ? ('새 거래처 — ' + name) : name)
+            + '\n가격 등급 : ' + tLbl
             + '\n\n승인 메일이 ' + (r.email||'-') + ' 로 나가.')) return;
 
   /* 1) 웹 거래처 줄(customers)을 찾거나 만든다 — 가격표(customer_prices)가 여기에 붙는다 */
@@ -26838,8 +26919,14 @@ async function waApprove(id){
     cs.name    = cs.name || name;
     cs.imsId   = cid;
     cs.webCust = true;
+    cs.priceTier = tier;                    /* WATIER-1 */
     await saveCustomer(k, cs);
   }catch(e){}
+
+  /* WATIER-1 - 그 등급 가격을 가격표에 넣는다. 이미 값이 있는 스타일은 건드리지 않는다. */
+  let fill = null, fillErr = '';
+  try{ fill = await waTierFill(cid, tier); }
+  catch(e){ fillErr = e.message || String(e); }
 
   /* 4) 승인 메일 — 실패해도 승인 자체는 그대로 둔다 */
   try{
@@ -26849,7 +26936,11 @@ async function waApprove(id){
       .catch(()=>{});
   }catch(e){}
 
-  showToast('✅ 승인 — ' + name + ' 에 웹 로그인을 연결했어');
+  showToast('✅ 승인 — ' + name + ' · ' + tLbl
+    + (fillErr ? (' ⚠ 가격표를 못 채웠어: ' + fillErr)
+               : (fill ? (' · 가격 ' + fill.made + '줄 넣었어'
+                          + (fill.skipped ? (' (이미 있던 ' + fill.skipped + '줄은 그대로)') : ''))
+                       : '')));
   await webAppsLoad(true); webAppsOpen();
   try{ renderKpi(); }catch(e){}
 }
@@ -42585,9 +42676,6 @@ async function tpushPrices(ids){
 /* 무엇이 바뀌는지 센다 - 아무것도 안 쓴다 */
 async function tpushScan(lvl){
   if(!_tp) throw new Error('the tier table is not loaded');
-  /* WEBTIER-2 - never push the WEBSITE tier into customer sheets */
-  if(String(lvl).toLowerCase() === 'website')
-    throw new Error('the WEBSITE price is kept in the web price table, not in customer sheets');
   const custs = await tpushCustomers(lvl);
   if(!custs.length) return { lvl: lvl, custs: [], rows: [], kept: 0 };
   const byCust = await tpushPrices(custs.map(function(c){ return c.id; }));
@@ -42658,11 +42746,8 @@ function tpushOpen(){
   const div = document.createElement('div');
   div.id = 'modal-tpush';
   div.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10050;display:flex;align-items:center;justify-content:center;';
-  /* WEBTIER-2 - WEBSITE is not a choice here; it goes to the web price table */
-  const _lv = TP_LEVELS.filter(function(p){ return String(p[0]).toLowerCase() !== 'website'; });
-  const _pick = (String(tpSheetLevel()).toLowerCase() === 'website') ? (_lv[0] ? _lv[0][0] : '') : tpSheetLevel();
-  const sel = _lv.map(function(p){
-    return '<option value="' + p[0] + '"' + (p[0] === _pick ? ' selected' : '') + '>' + p[1] + '</option>';
+  const sel = TP_LEVELS.map(function(p){
+    return '<option value="' + p[0] + '"' + (p[0] === tpSheetLevel() ? ' selected' : '') + '>' + p[1] + '</option>';
   }).join('');
   div.innerHTML = '<div style="background:#fff;border-radius:12px;width:1000px;max-width:96vw;max-height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">'
     + '<div style="background:#0f2a4a;color:#fff;padding:11px 16px;font-weight:800;">📤 Apply a tier to its customers</div>'
@@ -43135,17 +43220,18 @@ async function tpWebPush(sty, fld, v){
   try{ _wpBase[String(sty)] = back[0]; }catch(e){}
   return { made: had ? 0 : 1, fixed: had ? 1 : 0, ladder: ladder };
 }
+let _tpWebDone = null;   /* WEBTIER-4 - 토스트에 웹 기본가 결과를 같이 쓰기 위한 임시 */
 function tpLiveQueue(sty, lvl, fld, v){
   _tpLiveQ = _tpLiveQ.then(function(){
-    /* WEBTIER-1 - WEBSITE 는 거래처 가격표가 아니라 웹 기본가 표로 간다 */
-    if(String(lvl) === 'website'){
-      return tpWebPush(sty, fld, v).then(function(w){
-        if(!w) return;
-        showToast('\u{1F310} Web price updated - the website shows this now'
-          + (w.ladder ? ' \u00b7 2XL-5XL recalculated' : ''));
-      });
-    }
-    return tpLivePush(sty, lvl, fld, v).then(function(out){
+    /* WEBTIER-4 - [stated] 2026-12-09: WEBSITE 도 다른 등급과 똑같이 그 거래처 가격표에 들어간다.
+       그리고 웹 기본가(style_prices)도 같이 맞춰 둔다 - 등급이 없는 거래처가 보는 값이라
+       같은 숫자여야 한다. 쓰는 곳이 둘이지만 **치는 곳은 여기 하나**다. */
+    const webToo = (String(lvl) === 'website')
+      ? tpWebPush(sty, fld, v).catch(function(){ return null; })
+      : Promise.resolve(null);
+    return webToo.then(function(w){
+      _tpWebDone = w || null;
+      return tpLivePush(sty, lvl, fld, v); }).then(function(out){
       if(!out) return;
       const n = out.made + out.fixed;
       if(!n && !out.kept) return;
@@ -43155,11 +43241,15 @@ function tpLiveQueue(sty, lvl, fld, v){
       if(out.cleared) t += ' · ' + out.cleared + ' 2XL-5XL override'
                          + (out.cleared === 1 ? '' : 's') + ' cleared so the ladder follows';
       if(out.kept)    t += ' · ' + out.kept + ' kept on purpose';
+      /* WEBTIER-4 - WEBSITE 는 웹 기본가도 같이 맞춘다 */
+      if(_tpWebDone) t += ' · web base price set too'
+                        + (_tpWebDone.ladder ? ' (2XL-5XL recalculated)' : '');
+      _tpWebDone = null;
       showToast(t);
     });
   }).catch(function(e){
-    showToast('⚠ The tier price was saved, but '
-      + (String(lvl) === 'website' ? 'the web price did not update: ' : 'the customer sheets did not update: ')
+    _tpWebDone = null;
+    showToast('⚠ The tier price was saved, but the customer sheets did not update: '
       + (e.message || e));
   });
   return _tpLiveQ;
@@ -55723,12 +55813,6 @@ function psTierOkList(){
 }
 function psTierScan(){
   const lvl = psTierOf(); if(!lvl) return [];
-  /* WEBTIER-2 - the WEBSITE tier does not live in customer price sheets any more.
-     Its number is written straight into the web price table (see tpWebPush), and a
-     customer on that tier sees it by having NO row of their own to override it.
-     If this screen kept offering to fill those rows in, one click would put the
-     duplicate back and the two numbers would drift apart again. */
-  if(String(lvl).toLowerCase() === 'website') return [];
   if(!_tp) return [];
   const ps = (typeof _imsPS !== 'undefined' ? (_imsPS[_psGk] || {rows:{}}) : {rows:{}});
   const num = function(v){ return (v == null || v === '' || isNaN(parseFloat(v))) ? null : Math.round(parseFloat(v) * 100) / 100; };
@@ -55756,16 +55840,6 @@ function psTierBadge(){
   const b = document.getElementById('ps-tier-btn'); if(!b) return;
   const lvl = psTierOf();
   if(!lvl){ b.style.display = 'none'; return; }        /* 등급을 안 정한 거래처 */
-  /* WEBTIER-2 - say where this price actually comes from; the wording below is wrong for it */
-  if(String(lvl).toLowerCase() === 'website'){
-    b.style.display = '';
-    b.textContent = '\u{1F310} WEBSITE price';
-    b.style.background = '#f1f5f9'; b.style.color = '#475569'; b.style.borderColor = '#cbd5e1';
-    b.onclick = function(){ showToast('\u{1F310} This customer pays the WEBSITE price. '
-      + 'It is kept in one place - the Price Tier sheet, WEBSITE row - so there is nothing to copy here.'); };
-    b.title = 'Set on the Price Tier sheet, WEBSITE row. A blank sheet here is correct.';
-    return;
-  }
   let n = 0; try{ n = psTierScan().length; }catch(e){ n = 0; }
   const name = custTierLabel(lvl) || lvl;
   b.style.display = '';
