@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1476</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1477</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -57016,7 +57016,7 @@ function psTierNum(v){ return (v==null||v===''||isNaN(parseFloat(v))) ? null : M
    보고 싶을 때만 창을 띄우고, 다 보면 닫는다. 단추도 원가를 볼 수 있는 사람에게만 보인다. */
 function psTierWinRows(){
   const out = [];
-  ['adult','kids'].forEach(function(tab){
+  ['adult','kids'].forEach(function(tab, ti){
     let keys = [];
     try{ keys = psOrdFull(tab); }catch(e){ keys = []; }
     const byId = {};
@@ -57024,55 +57024,100 @@ function psTierWinRows(){
       psRows().filter(function(x){ return tab === 'kids' ? psIsKid(x) : !psIsKid(x); })
               .forEach(function(x){ byId[x.st] = x; });
     }catch(e){}
+    if(ti) out.push({ head: 'KIDS' });
+    let any = false;
     keys.forEach(function(k){
-      if(typeof psIsGap === 'function' && psIsGap(k)) return;
-      const x = byId[k]; if(x) out.push(x);
+      if(typeof psIsGap === 'function' && psIsGap(k)){ if(any) out.push({ gap: true }); return; }
+      const x = byId[k]; if(x){ out.push({ row: x }); any = true; }
     });
-    /* 차례 목록에 없는 스타일도 빠뜨리지 않는다 */
     Object.keys(byId).forEach(function(st){
-      if(keys.indexOf(st) < 0) out.push(byId[st]);
+      if(keys.indexOf(st) < 0) out.push({ row: byId[st] });
     });
   });
   return out;
 }
+/* 창에서 숫자를 고치면 여기로 돌아온다. 저장은 앱의 psSet 하나만 쓴다. */
+let _psTwUndo = [];
+async function psTierWinApply(st, field, val){
+  const ps = _imsPS[_psGk]; if(!ps) return { ok:false, why:'no sheet' };
+  const cur = (ps.rows && ps.rows[st]) || {};
+  const was = psTierNum(cur[field]);
+  const v = psTierNum(val);
+  if(v == null || v <= 0) return { ok:false, why:'bad value' };
+  if(was === v) return { ok:true, value:v, same:true };
+  try{
+    await psSet(st, field, v);
+    _psTwUndo.push({ st: st, field: field, was: was });
+    renderPsSheet();
+    return { ok:true, value:v, was:was, n:_psTwUndo.length };
+  }catch(e){ return { ok:false, why:(e && e.message) || String(e) }; }
+}
+async function psTierWinUndo(){
+  const u = _psTwUndo.pop();
+  if(!u) return { ok:false, why:'nothing to undo' };
+  try{
+    await psSet(u.st, u.field, u.was == null ? '' : u.was);
+    renderPsSheet();
+    return { ok:true, st:u.st, field:u.field, value:u.was, n:_psTwUndo.length };
+  }catch(e){ _psTwUndo.push(u); return { ok:false, why:(e && e.message) || String(e) }; }
+}
 function psTierWindow(){
   if(typeof canSeeCost === 'function' && !canSeeCost()){ showToast('⚠ Owner / Accounting only'); return; }
-  if(!_tp){ showToast('⚠ The tier table is not loaded — close and reopen this price sheet'); return; }
+  if(!psTierLoaded()){ showToast('⚠ The tier table is not loaded — close and reopen this price sheet'); return; }
   const mine = psTierMine();
   const cols = psTierCols();
   const ps   = _imsPS[_psGk] || { rows:{} };
-  const rows = psTierWinRows();
+  const items = psTierWinRows();
   const esc2 = function(v){ return String(v==null?'':v).replace(/[&<>"]/g, function(c){
     return ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[c]; }); };
 
-  let body = '';
-  rows.forEach(function(x){
+  let body = '', nDiff = 0;
+  items.forEach(function(it){
+    if(it.head){ body += '<tr class="sec"><td colspan="' + (3 + cols.length) + '">' + esc2(it.head) + '</td></tr>'; return; }
+    if(it.gap){ body += '<tr class="gap"><td colspan="' + (3 + cols.length) + '"></td></tr>'; return; }
+    const x = it.row;
     const fields = psTierFieldsFor(x);
     const cur = (ps.rows || {})[x.st] || {};
-    const tr = (_tp && _tp[x.st]) ? _tp[x.st] : null;
+    const tr  = (_tp && _tp[x.st]) ? _tp[x.st] : null;
+    let rowDiff = false, hasAny = false;
+
+    const ours = fields.map(function(f){
+      const cv = psTierNum(cur[f]);
+      const tv = (tr && mine && tr[mine]) ? psTierNum(tr[mine][f]) : null;
+      let k = '';
+      if(cv != null && cv > 0 && tv != null && tv > 0){
+        if(cv < tv) k = ' lo'; else if(cv > tv) k = ' hi';
+        if(cv !== tv) rowDiff = true;
+      }
+      let lbl = '';
+      if(fields.length > 1){ try{ lbl = tpSizeLbl({ category:x.cat }, f === 'price_2t') || ''; }catch(e){} }
+      const dTxt = (cv != null && cv > 0 && tv != null && tv > 0 && cv !== tv)
+        ? ((cv > tv ? '+' : '−') + Math.abs(cv - tv).toFixed(2)) : '';
+      /* TIERWIN-2 - 빈 칸이라도 늘 그려 둔다. 창에서 값을 바꾸면 paint() 가 여기를 채운다. */
+      const d = '<i class="d' + (dTxt ? k : '') + '">' + dTxt + '</i>';
+      return '<div class="in">' + (lbl ? '<i class="lb">' + esc2(lbl) + '</i>' : '')
+        + '<input class="v' + k + '" data-st="' + esc2(x.st) + '" data-f="' + f + '" '
+        + 'value="' + (cv != null && cv > 0 ? cv.toFixed(2) : '') + '" placeholder="—" inputmode="decimal">'
+        + d + '</div>';
+    }).join('');
+
     const cells = cols.map(function(pr){
       const on = (pr[0] === mine);
       const txt = fields.map(function(f){
         const tv = tr && tr[pr[0]] ? psTierNum(tr[pr[0]][f]) : null;
         if(tv == null || tv <= 0) return '<div class="n">—</div>';
-        let lbl = '';
-        if(fields.length > 1){ try{ lbl = tpSizeLbl({ category:x.cat }, f === 'price_2t') || ''; }catch(e){} }
-        return '<div class="n">' + (lbl ? '<i>' + esc2(lbl) + '</i>' : '') + tv.toFixed(2) + '</div>';
+        hasAny = true;
+        return '<div class="n"><a href="javascript:void(0)" data-st="' + esc2(x.st) + '" data-f="' + f + '"'
+          + ' data-v="' + tv.toFixed(2) + '" data-lvl="' + esc2(pr[1]) + '" class="put">' + tv.toFixed(2) + '</a></div>';
       }).join('');
       return '<td class="' + (on ? 'mine' : '') + '">' + txt + '</td>';
     }).join('');
-    const ours = fields.map(function(f){
-      const cv = psTierNum(cur[f]);
-      const tv = (tr && mine && tr[mine]) ? psTierNum(tr[mine][f]) : null;
-      if(cv == null || cv <= 0) return '<div class="n blank">—</div>';
-      let k = '';
-      if(tv != null && tv > 0) k = (cv < tv) ? ' lo' : (cv > tv ? ' hi' : '');
-      let lbl = '';
-      if(fields.length > 1){ try{ lbl = tpSizeLbl({ category:x.cat }, f === 'price_2t') || ''; }catch(e){} }
-      return '<div class="n' + k + '">' + (lbl ? '<i>' + esc2(lbl) + '</i>' : '') + cv.toFixed(2) + '</div>';
-    }).join('');
-    body += '<tr><td class="st">' + esc2(x.st) + '</td><td class="ds">' + esc2(x.desc)
-          + '</td><td class="ours">' + ours + '</td>' + cells + '</tr>';
+
+    if(rowDiff) nDiff++;
+    body += '<tr data-st="' + esc2(x.st) + '"' + (rowDiff ? ' data-diff="1"' : '')
+          + (hasAny ? '' : ' data-empty="1"') + '>'
+          + '<td class="st">' + esc2(x.st) + '</td><td class="ds">' + esc2(x.desc) + '</td>'
+          + '<td class="ours">' + ours + '</td>' + cells + '</tr>';
   });
 
   const head = cols.map(function(pr){
@@ -57082,39 +57127,137 @@ function psTierWindow(){
 
   const html = '<!doctype html><html><head><meta charset="utf-8">'
     + '<title>Tier prices — ' + esc2(_psCust) + '</title><style>'
-    + 'body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:#f8fafc;color:#0f2a4a;}'
-    + '.bar{position:sticky;top:0;background:#0f2a4a;color:#fff;padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;z-index:2;}'
-    + '.bar b{font-size:14px;} .bar .cust{color:#93c5fd;font-weight:800;}'
-    + '.bar .tier{background:#065f46;border-radius:14px;padding:2px 10px;font-size:11px;font-weight:800;}'
-    + '.bar button{margin-left:auto;background:#fff;color:#0f2a4a;border:0;border-radius:7px;padding:5px 12px;font-weight:800;cursor:pointer;}'
-    + '.warn{background:#fef2f2;color:#b91c1c;border-bottom:1px solid #fca5a5;padding:6px 14px;font-size:11.5px;font-weight:800;}'
-    + 'table{border-collapse:collapse;width:100%;font-size:12px;}'
-    + 'th{position:sticky;top:0;background:#1e3a5f;color:#cbd5e1;font-size:10px;padding:7px 6px;white-space:nowrap;}'
-    + 'thead tr{position:sticky;top:0;}'
+    + '*{box-sizing:border-box;} body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;color:#0f2a4a;background:#fff;}'
+    + '.bar{position:sticky;top:0;z-index:5;background:#0f2a4a;color:#fff;padding:9px 12px;display:flex;align-items:center;gap:9px;flex-wrap:wrap;}'
+    + '.bar b{font-size:14px;} .cust{color:#93c5fd;font-weight:800;}'
+    + '.tier{background:#065f46;border-radius:14px;padding:2px 10px;font-size:11px;font-weight:800;}'
+    + '.bar input[type=search]{border:0;border-radius:7px;padding:5px 9px;font-size:12px;width:150px;}'
+    + '.bar label{font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:5px;cursor:pointer;}'
+    + '.bar button{background:#fff;color:#0f2a4a;border:0;border-radius:7px;padding:5px 11px;font-weight:800;cursor:pointer;font-size:12px;}'
+    + '.bar button:disabled{opacity:.4;cursor:default;} .spacer{margin-left:auto;}'
+    + '#cnt{font-size:11.5px;font-weight:800;color:#fde68a;}'
+    + '.warn{background:#fef2f2;color:#b91c1c;border-bottom:1px solid #fca5a5;padding:5px 12px;font-size:11px;font-weight:800;}'
+    + 'table{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px;}'
+    + 'th{position:sticky;top:0;z-index:4;background:#1e3a5f;color:#cbd5e1;font-size:10px;padding:8px 6px;white-space:nowrap;}'
     + 'th.mine{background:#065f46;color:#fff;} td.mine{background:#f0fdf4;}'
-    + 'td{border-bottom:1px solid #e5e7eb;padding:4px 6px;text-align:right;white-space:nowrap;vertical-align:top;}'
-    + 'td.st{text-align:left;font-family:Consolas,monospace;font-weight:800;}'
-    + 'td.ds{text-align:left;color:#64748b;font-size:11px;max-width:230px;white-space:normal;}'
-    + 'td.ours{background:#eff6ff;font-weight:800;border-left:2px solid #93c5fd;border-right:2px solid #94a3b8;}'
-    + '.n{font-family:Consolas,monospace;line-height:1.35;} .n i{font-size:8.5px;color:#94a3b8;font-style:normal;margin-right:3px;}'
-    + '.n.lo{color:#15803d;} .n.hi{color:#b91c1c;} .n.blank{color:#cbd5e1;}'
-    + 'tbody tr:nth-child(even){background:#fcfdff;}'
+    + 'td{border-bottom:1px solid #eef2f7;padding:3px 6px;text-align:right;white-space:nowrap;vertical-align:middle;}'
+    + 'td.st{text-align:left;font-family:Consolas,monospace;font-weight:800;font-size:12.5px;}'
+    + 'td.ds{text-align:left;color:#64748b;font-size:11.5px;max-width:250px;white-space:normal;line-height:1.3;}'
+    + 'td.ours{background:#eff6ff;border-left:2px solid #93c5fd;border-right:2px solid #94a3b8;}'
+    + 'tbody tr:nth-child(odd) td{background-image:linear-gradient(rgba(15,42,74,.022),rgba(15,42,74,.022));}'
+    + 'tbody tr:hover td{background-image:linear-gradient(rgba(253,224,71,.3),rgba(253,224,71,.3));}'
+    + 'tr.sec td{background:#0f2a4a !important;color:#93c5fd;font-weight:900;font-size:10.5px;letter-spacing:1px;padding:5px 12px;text-align:left;}'
+    + 'tr.gap td{height:9px;padding:0;background:#f1f5f9 !important;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;}'
+    + '.n{font-family:Consolas,monospace;line-height:1.5;}'
+    + '.n a{color:#475569;text-decoration:none;padding:1px 4px;border-radius:4px;cursor:pointer;}'
+    + '.n a:hover{background:#0f2a4a;color:#fff;}'
+    + 'td.mine .n a{font-weight:800;color:#065f46;}'
+    + '.in{display:flex;align-items:center;justify-content:flex-end;gap:4px;line-height:1.5;}'
+    + '.in .lb{font-size:8.5px;color:#94a3b8;font-style:normal;font-weight:700;}'
+    + '.in input{width:62px;text-align:right;font-family:Consolas,monospace;font-size:12.5px;font-weight:800;'
+    + 'border:1px solid #cbd5e1;border-radius:5px;padding:2px 5px;background:#fff;color:#0f2a4a;}'
+    + '.in input:focus{outline:2px solid #1d4ed8;border-color:#1d4ed8;}'
+    + '.in input.lo{color:#15803d;} .in input.hi{color:#b91c1c;}'
+    + '.in .d{font-size:9px;font-style:normal;font-weight:800;width:40px;text-align:left;color:#94a3b8;}'
+    + '.in .d.lo{color:#15803d;} .in .d.hi{color:#b91c1c;}'
+    + 'tr.flash td{background-image:linear-gradient(rgba(34,197,94,.35),rgba(34,197,94,.35)) !important;}'
     + '</style></head><body>'
     + '<div class="bar"><b>🪜 Tier prices</b><span class="cust">' + esc2(_psCust) + '</span>'
     + (mineLbl ? ('<span class="tier">' + esc2(mineLbl) + '</span>') : '<span class="tier" style="background:#92400e;">no tier set</span>')
-    + '<button onclick="try{window.opener.psTierWindow()}catch(e){location.reload()}">↻ Refresh</button></div>'
-    + '<div class="warn">Internal only — do not show this window to a customer.</div>'
+    + '<input type="search" id="q" placeholder="style / description">'
+    + '<label><input type="checkbox" id="od"> only lines that differ (' + nDiff + ')</label>'
+    + '<label><input type="checkbox" id="he" checked> hide styles with no tier price</label>'
+    + '<span class="spacer"></span><span id="cnt"></span>'
+    + '<button id="un" disabled>↶ Undo</button>'
+    + '<button id="rf">↻ Refresh</button></div>'
+    + '<div class="warn">Internal only — do not show this window to a customer. Type in the blue column, or click a tier number to use it.</div>'
     + '<table><thead><tr><th style="text-align:left;">STYLE #</th><th style="text-align:left;">DESCRIPTION</th>'
     + '<th style="background:#1d4ed8;color:#fff;">THIS CUSTOMER</th>' + head + '</tr></thead><tbody>'
     + (body || '<tr><td colspan="8" style="padding:16px;color:#94a3b8;">No styles</td></tr>')
-    + '</tbody></table></body></html>';
+    + '</tbody></table><script>' + psTierWinJs() + '<\/script></body></html>';
 
   let w = null;
-  try{ w = window.open('', 'pstierwin', 'width=1000,height=1000,scrollbars=yes,resizable=yes'); }catch(e){}
+  try{ w = window.open('', 'pstierwin', 'width=1060,height=1000,scrollbars=yes,resizable=yes'); }catch(e){}
   if(!w){ showToast('⚠ The browser blocked the window — allow pop-ups for psflowx.com and press it again'); return; }
   try{ w.document.open(); w.document.write(html); w.document.close(); w.focus(); }
   catch(e){ showToast('⚠ Could not draw the window: ' + (e.message || e)); return; }
-  showToast('🪜 Tier prices opened in its own window — put it next to this one');
+  showToast('🪜 Tier prices opened in its own window');
+}
+/* 창 안에서 도는 코드. 저장은 opener 의 psTierWinApply 로만 한다 (앱의 psSet 한 군데). */
+function psTierWinJs(){
+  return [
+'var CH=0;',
+'function O(){ try{ return window.opener; }catch(e){ return null; } }',
+'function say(){ var c=document.getElementById("cnt"); c.textContent = CH? (CH+" changed"):""; var u=document.getElementById("un"); if(u) u.disabled = !CH; }',
+'function flash(tr){ if(!tr) return; tr.classList.add("flash"); setTimeout(function(){ tr.classList.remove("flash"); },700); }',
+'function paint(inp){',
+'  var tr=inp.closest("tr"); if(!tr) return;',
+'  var f=inp.dataset.f, mine=tr.querySelector("td.mine");',
+'  var tv=null; if(mine){ var a=mine.querySelector(\'a[data-f="\'+f+\'"]\'); if(a) tv=parseFloat(a.dataset.v); }',
+'  var cv=parseFloat(inp.value);',
+'  inp.classList.remove("lo","hi");',
+'  var d=inp.parentNode.querySelector(".d"); if(d){ d.textContent=""; d.className="d"; }',
+'  if(isFinite(cv)&&cv>0&&tv!=null&&isFinite(tv)&&tv>0&&cv!==tv){',
+'    var k=cv<tv?"lo":"hi"; inp.classList.add(k);',
+'    if(d){ d.textContent=(cv>tv?"+":"\\u2212")+Math.abs(cv-tv).toFixed(2); d.className="d "+k; }',
+'  }',
+'}',
+'function save(inp, v){',
+'  var o=O(); if(!o||!o.psTierWinApply){ alert("The price sheet window was closed - reopen it."); return; }',
+'  var tr=inp.closest("tr");',
+'  o.psTierWinApply(inp.dataset.st, inp.dataset.f, v).then(function(r){',
+'    if(!r||!r.ok){ alert("Not saved: "+((r&&r.why)||"unknown")); return; }',
+'    if(r.same) return;',
+'    inp.value=Number(r.value).toFixed(2); paint(inp); flash(tr); CH++; say();',
+'  });',
+'}',
+'document.addEventListener("click", function(e){',
+'  var a=e.target.closest(".put"); if(!a) return;',
+'  var tr=a.closest("tr"); if(!tr) return;',
+'  var inp=tr.querySelector(\'td.ours input[data-f="\'+a.dataset.f+\'"]\'); if(!inp) return;',
+'  inp.value=a.dataset.v; save(inp, a.dataset.v);',
+'});',
+'document.addEventListener("change", function(e){ if(e.target.matches("td.ours input")) save(e.target, e.target.value); });',
+'document.addEventListener("keydown", function(e){ if(e.key==="Enter"&&e.target.matches("td.ours input")) e.target.blur(); });',
+'function filt(){',
+'  var q=(document.getElementById("q").value||"").trim().toLowerCase();',
+'  var od=document.getElementById("od").checked, he=document.getElementById("he").checked;',
+'  var rows=document.querySelectorAll("tbody tr"), shown=0;',
+'  for(var i=0;i<rows.length;i++){ var r=rows[i];',
+'    if(r.classList.contains("sec")||r.classList.contains("gap")){ r.style.display=(q||od)?"none":""; continue; }',
+'    var ok=true;',
+'    if(q){ var t=(r.children[0].textContent+" "+r.children[1].textContent).toLowerCase(); ok=t.indexOf(q)>=0; }',
+'    if(ok&&od) ok=(r.dataset.diff==="1");',
+'    if(ok&&he) ok=(r.dataset.empty!=="1");',
+'    r.style.display=ok?"":"none"; if(ok) shown++;',
+'  }',
+'  /* TIERWIN-2 - 밑에 보이는 줄이 하나도 없는 묶음 이름은 같이 숨긴다. */',
+'  for(var j=0;j<rows.length;j++){ var h=rows[j];',
+'    if(!h.classList.contains("sec")||h.style.display==="none") continue;',
+'    var any=false;',
+'    for(var k=j+1;k<rows.length;k++){ var n=rows[k];',
+'      if(n.classList.contains("sec")) break;',
+'      if(n.classList.contains("gap")) continue;',
+'      if(n.style.display!=="none"){ any=true; break; }',
+'    }',
+'    if(!any) h.style.display="none";',
+'  }',
+'}',
+'document.getElementById("q").addEventListener("input", filt);',
+'document.getElementById("od").addEventListener("change", filt);',
+'document.getElementById("he").addEventListener("change", filt);',
+'document.getElementById("rf").addEventListener("click", function(){ var o=O(); if(o&&o.psTierWindow) o.psTierWindow(); });',
+'document.getElementById("un").addEventListener("click", function(){',
+'  var o=O(); if(!o||!o.psTierWinUndo) return;',
+'  o.psTierWinUndo().then(function(r){',
+'    if(!r||!r.ok){ alert("Could not undo: "+((r&&r.why)||"unknown")); return; }',
+'    var inp=document.querySelector(\'td.ours input[data-st="\'+r.st+\'"][data-f="\'+r.field+\'"]\');',
+'    if(inp){ inp.value = (r.value==null?"":Number(r.value).toFixed(2)); paint(inp); flash(inp.closest("tr")); }',
+'    CH=Math.max(0,CH-1); say();',
+'  });',
+'});',
+'filt(); say();'
+  ].join('\n');
 }
 function renderPsSheet(){
   const el = document.getElementById('ps-body'); if(!el) return;
