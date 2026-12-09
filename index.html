@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1472</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1473</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -56586,7 +56586,7 @@ async function openCustPrices(cust){
   const div = document.createElement('div');
   div.id = 'modal-cprice';
   div.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:130;display:flex;align-items:center;justify-content:center;';
-  div.innerHTML = `<div style="background:#fff;border-radius:12px;width:1050px;max-width:97vw;height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">
+  div.innerHTML = `<div id="ps-card" style="background:#fff;border-radius:12px;width:1050px;max-width:97vw;height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">
     <div style="background:#0f2a4a;color:#fff;padding:12px 18px;display:flex;align-items:center;gap:12px;">
       <span style="color:#4ade80;font-weight:900;font-size:17px;">$</span>
       <span style="font-weight:800;font-size:16px;">Price Sheet</span>
@@ -56614,6 +56614,8 @@ async function openCustPrices(cust){
       <!-- PSORDER-1 - 줄을 손으로 끌어 놓는다. 빈 줄로 묶음을 나눈다 -->
       <button class="btn btn-sm" onclick="psOrdAddGap()" title="Add a blank line, then drag it between two groups">➕ Blank line</button>
       <button class="btn btn-sm" onclick="psOrdReset()" title="Put every line back in style-number order">↺ Order</button>
+      <!-- PSTIERCOL-1 - 오른쪽에 다섯 등급 가격을 펼친다 -->
+      <button class="btn btn-sm" id="ps-tiercol-btn" onclick="psTierToggle()" title="Show the WEBSITE / TIER 3 / TIER 2 / TIER 1 / BEST price for every line, right next to this customer's price. Click a number to put it on this sheet.">🪜 Tier prices</button>
       <!-- PSHIST-1 - 지난 오더에서 빠진 가격을 끌어온다. 채울 게 없으면 안 보인다 -->
       <button class="btn btn-sm" id="ps-hist-btn" style="display:none;background:#fffbeb;color:#92400e;border-color:#fcd34d;font-weight:800;" onclick="psHistOpen()" title="This customer has bought styles that have no price on this sheet. Pull the price they actually paid.">📜 From orders</button>
       <!-- PSTIER-1 - 거래처에 적어 둔 등급에서 채운다. 이미 값이 있는 줄은 사람이 체크해야 바뀐다 -->
@@ -56622,7 +56624,7 @@ async function openCustPrices(cust){
         <option value="all">All styles</option><option value="priced">Priced only</option><option value="on">Selected only</option></select>
       <input class="fi" placeholder="Search styles..." style="width:180px;font-size:12px;padding:5px 8px;" oninput="_psQ=this.value;renderPsSheet();">
     </div>
-    <div id="ps-body" style="overflow-y:auto;flex:1;padding:0 18px;"><div class="muted" style="padding:14px;">Loading IMS prices...</div></div>
+    <div id="ps-body" style="overflow:auto;flex:1;padding:0 18px;"><div class="muted" style="padding:14px;">Loading IMS prices...</div></div>
     <div style="border-top:1px solid var(--border);padding:9px 18px;display:flex;align-items:center;gap:12px;">
       <span id="ps-foot" class="muted" style="font-size:12px;"></span>
       <button class="btn btn-sm" style="margin-left:auto;" onclick="document.getElementById('modal-cprice').remove()">Close</button>
@@ -56966,11 +56968,92 @@ function psFootUpdate(){
   const pb = document.getElementById('ps-pdf-btn'); if(pb) pb.textContent = '⬇ Download PDF (' + sel + ' selected)';
   const mb = document.getElementById('ps-mail-btn'); if(mb) mb.textContent = '📧 Copy Email (' + sel + ')';
 }
+/* ===== PSTIERCOL-1 (2026-12-09) - 가격표 오른쪽에 다섯 등급 가격을 펼친다 =====
+   [stated] 하윤: "이 거래처 가격표 볼때 우리 tier pricing 도 옆에서 바로 같이 볼수있었으면" →
+            "내가 원하는건 오른쪽에 Website / tier 3 / tier 2/ tier 1/ best 가격표가 쫙 나오는거지"
+   따로 표를 만들지 않고 같은 표에 칸을 더한다 - 줄이 저절로 맞고 스크롤도 하나다.
+   (따로 그리면 2314 처럼 설명이 네 줄인 줄에서 어긋난다)
+   숫자를 누르면 그 값이 이 거래처 가격표로 들어간다 (물어본 뒤에). */
+let _psTiers = true;
+function psTierCols(){ try{ return (TP_LEVELS && TP_LEVELS.length) ? TP_LEVELS : []; }catch(e){ return []; } }
+function psTierMine(){ try{ return psTierOf() || ''; }catch(e){ return ''; } }
+function psTierFieldsFor(x){
+  try{ return tpTierFieldsOf({ category: x.cat }); }catch(e){ return ['base_price']; }
+}
+function psTierNum(v){ return (v==null||v===''||isNaN(parseFloat(v))) ? null : Math.round(parseFloat(v)*100)/100; }
+function psTierToggle(){ _psTiers = !_psTiers; renderPsSheet(); }
+function psTierHeadHtml(){
+  if(!_psTiers) return '';
+  const mine = psTierMine();
+  return psTierCols().map(function(p, i){
+    const on = (p[0] === mine);
+    return '<th style="width:64px;font-size:9.5px;white-space:nowrap;'
+      + (i===0 ? 'border-left:2px solid #94a3b8;' : '')
+      + (on ? 'background:#065f46;color:#fff;' : '') + '">'
+      + esc(p[1]) + '</th>';
+  }).join('');
+}
+function psTierCellsHtml(x){
+  if(!_psTiers) return '';
+  const mine = psTierMine();
+  const fields = psTierFieldsFor(x);
+  const p = x.p || {};
+  return psTierCols().map(function(pr, i){
+    const lvl = pr[0], on = (lvl === mine);
+    const row = (typeof _tp !== 'undefined' && _tp && _tp[x.st]) ? _tp[x.st][lvl] : null;
+    const body = fields.map(function(f){
+      const tv = row ? psTierNum(row[f]) : null;
+      const cv = psTierNum(p[f]);
+      if(tv == null || tv <= 0) return '<div style="color:#d1d5db;">—</div>';
+      /* 이 거래처 등급 칸에서만 색을 준다 - 다섯 칸을 다 칠하면 아무 말도 안 하는 것과 같다 */
+      let col = '#475569';
+      if(on && cv != null && cv > 0) col = (cv < tv) ? '#15803d' : (cv > tv ? '#b91c1c' : '#475569');
+      let lbl = '';
+      if(fields.length > 1){
+        try{ lbl = tpSizeLbl({ category: x.cat }, f === 'price_2t') || ''; }catch(e){ lbl = ''; }
+      }
+      const same = (cv != null && cv === tv);
+      return '<div style="line-height:1.35;"><a href="javascript:void(0)"'
+        + ' onclick="psTierPut(\'' + esc(x.st) + '\',\'' + f + '\',' + tv.toFixed(2) + ',\'' + lvl + '\')"'
+        + ' title="' + esc(pr[1]) + ' $' + tv.toFixed(2)
+        + (same ? ' · same as this sheet' : ' · click to put it on this sheet') + '"'
+        + ' style="text-decoration:none;font-family:Consolas,monospace;font-weight:' + (on ? '800' : '600')
+        + ';color:' + col + ';">'
+        + (lbl ? ('<span style="font-size:8.5px;color:#94a3b8;font-weight:600;margin-right:3px;">' + esc(lbl) + '</span>') : '')
+        + tv.toFixed(2) + '</a></div>';
+    }).join('');
+    return '<td style="text-align:right;white-space:nowrap;font-size:11px;padding:3px 6px;'
+      + (i===0 ? 'border-left:2px solid #94a3b8;' : '')
+      + (on ? 'background:#f0fdf4;' : 'background:#fafafa;') + '">' + body + '</td>';
+  }).join('');
+}
+/* 등급 숫자를 누르면 이 거래처 가격표에 넣는다. 돈이 바뀌므로 반드시 물어본다. */
+async function psTierPut(st, field, val, lvl){
+  const ps = _imsPS[_psGk]; if(!ps){ showToast('⚠ IMS not linked'); return; }
+  const cur = (ps.rows && ps.rows[st]) || {};
+  const n = psTierNum(cur[field]);
+  const v = psTierNum(val);
+  if(v == null) return;
+  if(n === v){ showToast('✓ Already $' + v.toFixed(2)); return; }
+  let name = lvl; try{ name = custTierLabel(lvl) || lvl; }catch(e){}
+  let flbl = field; try{ flbl = (PSH_LBL && PSH_LBL[field]) || field; }catch(e){}
+  if(!confirm('Put the ' + name + ' price on this sheet?\n\n'
+    + st + '  ·  ' + flbl + '\n'
+    + (n == null ? '(blank)' : ('$' + n.toFixed(2))) + '   →   $' + v.toFixed(2))) return;
+  await psSet(st, field, v);
+  renderPsSheet();
+  showToast('✓ ' + st + ' ' + flbl + ' — ' + name + ' $' + v.toFixed(2));
+}
 function renderPsSheet(){
   const el = document.getElementById('ps-body'); if(!el) return;
   const ta=document.getElementById('ps-tab-adult'), tk=document.getElementById('ps-tab-kids');
   if(ta) ta.style.cssText = _psTab==='adult' ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:800;' : '';
   if(tk) tk.style.cssText = _psTab==='kids' ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:800;' : '';
+  /* PSTIERCOL-1 - 켜져 있는지 단추에 보인다 */
+  const _tc = document.getElementById('ps-tiercol-btn');
+  if(_tc) _tc.style.cssText = _psTiers ? 'background:#065f46;color:#fff;border-color:#065f46;font-weight:800;' : '';
+  const _card = document.getElementById('ps-card');
+  if(_card) _card.style.width = _psTiers ? '1480px' : '1050px';
   const rows = psRows().filter(x=> _psTab==='kids' ? psIsKid(x) : !psIsKid(x));
   /* PSORDER-1 - 보이는 줄을 스타일 번호로 찾을 수 있게 해 두고, 차례는 저장된 목록을 따른다 */
   const _byId = {}; rows.forEach(function(x){ _byId[x.st] = x; });
@@ -57021,7 +57104,7 @@ function renderPsSheet(){
         ${kcell('price_juvy', isJv)}
         ${kcell('price_youth', isYt)}
         ${kcell('price_2t', isKid)}
-        ${kcell('base_price', isKid)}${tail}</tr>`;
+        ${kcell('base_price', isKid)}${psTierCellsHtml(x)}${tail}</tr>`;
     }
     const b = num(p.base_price);
     const auto = s2 => b!=null ? '$'+(b+psUp(s2)).toFixed(2) : '—';
@@ -57033,7 +57116,7 @@ function renderPsSheet(){
       <td>${inp(x.st,'price_2xl',p.price_2xl,auto('2XL'))}</td>
       <td>${inp(x.st,'price_3xl',p.price_3xl,auto('3XL'))}</td>
       <td>${has('4xl') ? inp(x.st,'price_4xl',p.price_4xl,auto('4XL')) : '<span class="muted">—</span>'}</td>
-      <td>${has('5xl') ? inp(x.st,'price_5xl',p.price_5xl,auto('5XL')) : '<span class="muted">—</span>'}</td>${tail}</tr>`;
+      <td>${has('5xl') ? inp(x.st,'price_5xl',p.price_5xl,auto('5XL')) : '<span class="muted">—</span>'}</td>${psTierCellsHtml(x)}${tail}</tr>`;
   };
   /* PSORDER-1 - 저장된 차례대로 그린다. 걸러진 스타일은 건너뛰고,
      빈 줄은 검색·필터가 없을 때만 그린다 (화면이 일부일 때 빈 줄은 뜻이 없다) */
@@ -57041,7 +57124,7 @@ function renderPsSheet(){
     if(psIsGap(k)){
       if(!_canDrag) return '';
       return _trOpen(k, ' style="background:#f8fafc;"') + _handle(k)
-        + '<td colspan="9" style="padding:0;height:13px;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;"></td>'
+        + '<td colspan="' + (_psTiers ? (9 + psTierCols().length) : 9) + '" style="padding:0;height:13px;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;"></td>'
         + '<td style="text-align:center;padding:0;"><a href="javascript:void(0)" onclick="psOrdDelGap(\'' + esc(k) + '\')"'
         + ' title="Remove this blank line" style="text-decoration:none;color:#b91c1c;font-size:12px;">\u2715</a></td></tr>';
     }
@@ -57055,8 +57138,8 @@ function renderPsSheet(){
   const _psSomeOn = _psOn > 0 && !_psAllOn;
   const _hdrDrag = '<th style="width:22px;" title="Drag the handle to move a line"></th>';
   const head = _psTab==='kids'
-    ? `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>TODDLER<br><span style="font-weight:400;font-size:9px;">2T-4T</span></th><th>JUVY<br><span style="font-weight:400;font-size:9px;">S-L</span></th><th>YOUTH<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">2T-5T</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>NOTES</th></tr>`
-    : `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>XS–XL</th><th>2XL</th><th>3XL</th><th>4XL</th><th>5XL</th><th>NOTES</th></tr>`;
+    ? `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>TODDLER<br><span style="font-weight:400;font-size:9px;">2T-4T</span></th><th>JUVY<br><span style="font-weight:400;font-size:9px;">S-L</span></th><th>YOUTH<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">2T-5T</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th>${psTierHeadHtml()}<th>NOTES</th></tr>`
+    : `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>XS–XL</th><th>2XL</th><th>3XL</th><th>4XL</th><th>5XL</th>${psTierHeadHtml()}<th>NOTES</th></tr>`;
   /* PSORDER-2 - 집고 있는 동안에는 무엇을 해야 하는지 맨 위에 적어 둔다 */
   const _pickBar = (_canDrag && _psPick)
     ? ('<div style="position:sticky;top:0;z-index:3;background:#fef3c7;border-bottom:2px solid #fcd34d;'
@@ -57066,7 +57149,7 @@ function renderPsSheet(){
        + '(top half = above that line, bottom half = below)</span>'
        + '<button class="btn btn-sm" style="margin-left:auto;" onclick="psPickCancel()">Cancel</button></div>')
     : '';
-  el.innerHTML = _pickBar + `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:${_pickBar?'34px':'0'};z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="12" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
+  el.innerHTML = _pickBar + `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:${_pickBar?'34px':'0'};z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="${_psTiers ? (12 + psTierCols().length) : 12}" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
   /* PSORDER-2 - 끄는 동안 칸 가장자리에서 저절로 굴러가게 한다 */
   try{
     el.ondragover = function(e){ if(_psDragKey){ e.preventDefault(); psAutoScroll(e); } };
