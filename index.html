@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1478</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1479</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -57055,15 +57055,31 @@ async function psTierWinApply(st, field, val){
   try{
     await psSet(st, field, v);
     _psTwUndo.push({ st: st, field: field, was: was });
+    await psTierWinMark(st, field, v, was);
     renderPsSheet();
     return { ok:true, value:v, was:was, n:_psTwUndo.length };
   }catch(e){ return { ok:false, why:(e && e.message) || String(e) }; }
+}
+/* TIEROK-2 - [stated] 2026-12-09 하윤: 창에서 고친 값을 💲 Prices 가 다시 물어보면 안 된다.
+   여기서 고른 값은 **일부러 그런 것**이다. 등급과 같아지면 그 표시를 지운다. */
+async function psTierWinMark(st, field, v, was){
+  try{
+    const lvl = psTierOf(); if(!lvl) return;
+    const tv = (_tp && _tp[st] && _tp[st][lvl]) ? psTierNum(_tp[st][lvl][field]) : null;
+    if(tv != null && tv > 0 && v !== tv) await psTierOkAdd([{ st: st, f: field, nv: v, now: was }]);
+    else await psTierOkDrop(st, field);
+  }catch(e){}
+}
+/* TIEROK-2 - 창에서 📜 를 누르면 본 화면에 그 스타일 내력을 띄운다 */
+function psTierWinHist(st){
+  try{ psStyHistOpen(st); window.focus(); }catch(e){ showToast('\u26a0 ' + ((e && e.message) || e)); }
 }
 async function psTierWinUndo(){
   const u = _psTwUndo.pop();
   if(!u) return { ok:false, why:'nothing to undo' };
   try{
     await psSet(u.st, u.field, u.was == null ? '' : u.was);
+    await psTierWinMark(u.st, u.field, u.was, null);
     renderPsSheet();
     return { ok:true, st:u.st, field:u.field, value:u.was, n:_psTwUndo.length };
   }catch(e){ _psTwUndo.push(u); return { ok:false, why:(e && e.message) || String(e) }; }
@@ -57152,7 +57168,10 @@ function psTierWindow(){
     if(rowDiff) nDiff++;
     body += '<tr data-st="' + esc2(x.st) + '"' + (rowDiff ? ' data-diff="1"' : '')
           + (hasAny ? '' : ' data-empty="1"') + '>'
-          + '<td class="st">' + esc2(x.st) + '</td><td class="ds">' + esc2(x.desc) + '</td>'
+          + '<td class="st">' + esc2(x.st)
+          + ' <a href="javascript:void(0)" class="hst" data-st="' + esc2(x.st) + '"'
+          + ' title="What this customer actually paid, and every change to this line">📜</a></td>'
+          + '<td class="ds">' + esc2(x.desc) + '</td>'
           + '<td class="ours">' + ours + '</td>' + cells + '</tr>';
   });
 
@@ -57184,6 +57203,8 @@ function psTierWindow(){
     + 'tbody tr:hover td{background-image:linear-gradient(rgba(253,224,71,.3),rgba(253,224,71,.3));}'
     + 'tr.sec td{background:#0f2a4a !important;color:#93c5fd;font-weight:900;font-size:10.5px;letter-spacing:1px;padding:5px 12px;text-align:left;}'
     + 'tr.gap td{height:9px;padding:0;background:#f1f5f9 !important;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;}'
+    + 'td.st a.hst{text-decoration:none;font-size:11px;opacity:.35;cursor:pointer;}'
+    + 'td.st a.hst:hover{opacity:1;}'
     + '.n{font-family:Consolas,monospace;line-height:1.5;}'
     + '.n a{color:#475569;text-decoration:none;padding:1px 4px;border-radius:4px;cursor:pointer;}'
     + '.n a:hover{background:#0f2a4a;color:#fff;}'
@@ -57206,7 +57227,7 @@ function psTierWindow(){
     + '<span class="spacer"></span><span id="cnt"></span>'
     + '<button id="un" disabled>↶ Undo</button>'
     + '<button id="rf">↻ Refresh</button></div>'
-    + '<div class="warn">Internal only — do not show this window to a customer. Type in the blue column, or click a tier number to use it.</div>'
+    + '<div class="warn">Internal only — do not show this window to a customer. Type in the blue column, or click a tier number to use it. 📜 shows what they have actually paid.</div>'
     + '<table><thead><tr><th style="text-align:left;">STYLE #</th><th style="text-align:left;">DESCRIPTION</th>'
     + '<th style="background:#1d4ed8;color:#fff;">THIS CUSTOMER</th>' + head + '</tr></thead><tbody>'
     + (body || '<tr><td colspan="8" style="padding:16px;color:#94a3b8;">No styles</td></tr>')
@@ -57247,6 +57268,11 @@ function psTierWinJs(){
 '    inp.value=Number(r.value).toFixed(2); paint(inp); flash(tr); CH++; say();',
 '  });',
 '}',
+'document.addEventListener("click", function(e){',
+'  var h=e.target.closest(".hst"); if(!h) return;',
+'  var o=O(); if(!o||!o.psTierWinHist){ alert("The price sheet window was closed - reopen it."); return; }',
+'  o.psTierWinHist(h.dataset.st);',
+'});',
 'document.addEventListener("click", function(e){',
 '  var a=e.target.closest(".put"); if(!a) return;',
 '  var tr=a.closest("tr"); if(!tr) return;',
