@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1469</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1470</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -6960,6 +6960,8 @@ function raCreditSettled(r){ return cmIssued(r) || raIsReplace(r); }
    ⚠ `received` 는 「물건 받았다」를 누를 때 생긴다 (A/B/Failed 장수가 거기 있다).
       그 전에는 선반에 올릴 것이 몇 장인지 아무도 모른다. */
 function raStockReady(r){
+  /* RAVOID-1 - 무른 건은 선반에 올릴 물건이 없다 */
+  try{ if(r && retCmStatus(r) === 'void') return false; }catch(e){}
   try{ return !!(r && raCreditSettled(r) && r.received); }catch(e){ return false; }
 }
 /* 전량 불량일 때 몇 장이 버려졌나 (RSZERO-1 확인창에 적는다) */
@@ -7344,6 +7346,7 @@ function openReturnDetail(base, ra, edit){
            <button class="btn btn-primary" style="background:#16a34a;border-color:#16a34a;" onclick="returnDetailSave('${esc(base)}','${esc(ret.ra)}')">💾 Save changes</button>`
         : `${ret.status==='pending'?`<button class="btn" style="color:#b91c1c;border-color:#fca5a5;margin-right:auto;" onclick="returnCancel('${esc(base)}','${esc(ret.ra)}')">🗑 Cancel RA</button>`:''}
            ${ret.status==='arrived'?`<button class="btn" style="color:#b91c1c;border-color:#fca5a5;margin-right:auto;" onclick="returnCancel('${esc(base)}','${esc(ret.ra)}')">🗑 Cancel RA</button>`:''}
+           ${(ret.status==='received' && retCmStatus(ret)!=='void' && retInvStatus(ret)==='pending')?`<button class="btn" style="color:#b91c1c;border-color:#fca5a5;margin-right:auto;font-weight:800;" onclick="returnVoidReceived('${esc(base)}','${esc(ret.ra)}')" title="Wrong counts or wrong amount? Void this credit memo (the number is retired, never reused) and make a new RA.">🚫 Void credit memo</button>`:''}
            ${raCanMarkReplace(ret)?`<button class="btn" style="background:#fff1f2;color:#be123c;border-color:#fda4af;font-weight:800;" onclick="returnMarkReplace('${esc(base)}','${esc(ret.ra)}')" title="A replacement was sent for these items, so no credit memo is issued. The returned goods still go back into stock.">🔁 No credit — replacement</button>`:''}
            ${ret.status==='pending'?`<button class="btn" style="background:#f5f3ff;color:#6d28d9;border-color:#c4b5fd;font-weight:700;" onclick="openReturnDetail('${esc(base)}','${esc(ret.ra)}',true)">✏ Edit</button>`:''}
            ${ret.status==='pending'?`<button class="btn" style="background:#fff7ed;color:#ea580c;border-color:#fdba74;" onclick="returnResendEmail('${esc(base)}','${esc(ret.ra)}')" title="Send the customer the RA so they can ship the goods back">📧 ${ret.emailedAt?'Resend':'Send'} RA</button>`:''}
@@ -7492,6 +7495,58 @@ async function returnCancel(base, ra){
   const m=document.getElementById('modal-radetail'); if(m) m.remove();
   renderSaved();
   showToast(_cm ? ('🚫 '+ra+' voided · credit memo '+_cm+' VOID') : ('🗑 '+ra+' cancelled'));
+}
+/* ===== RAVOID-1 (2026-12-09) - 이미 받은 RA 를 통째로 무른다 =====
+   [stated] 하윤 2026-12-09: 수량이 두 배로 들어가 $160 짜리 크레딧 메모가 나갔다.
+     고치는 길을 물었을 때 1번(VOID 하고 다시 받기)을 골랐다.
+   주의: 번호(`ret.cm`)는 절대 지우지 않는다 - `invScanMax()` 가 그 번호를 훑어서
+      같은 번호가 인보이스로 다시 나가는 것을 막고 있다. VOID 로 남긴다.
+   주의: `received` 도 그대로 둔다 - 무엇이 잘못 나갔는지가 기록이다.
+      돈을 세는 곳(`invReturnCredit`)은 status!=='received' 로 이미 걸러진다.
+   주의: 물건이 이미 선반에 들어갔으면 막는다 - 재고를 설명 없이 남기면 안 된다. */
+async function returnVoidReceived(base, ra){
+  const rec = savedCache.find(s=>s.base===base); if(!rec) return;
+  const ret = recReturns(rec).find(r=>r.ra===ra); if(!ret) return;
+  if(ret.status !== 'received'){ showToast('⚠ This return has not been confirmed yet - use Cancel RA'); return; }
+  if(retCmStatus(ret) === 'void'){ showToast('ℹ Already void'); return; }
+  if(retInvStatus(ret) !== 'pending'){
+    alert('⛔ The returned goods are already on the way into stock.\n\n'
+      + 'Voiding now would leave pieces on the shelf that no paper explains.\n'
+      + 'Take them back out first, then void this credit memo.');
+    return;
+  }
+  const rc = ret.received || {};
+  const cm = (typeof retCmNo==='function' ? retCmNo(ret) : (rc.cm||'')) || '';
+  const amt = Number(rc.creditAmount)||0;
+  if(!confirm('🚫 Void this credit memo?\n\n'
+    + '• ' + ra + '\n'
+    + '• Credit memo ' + cm + '   $' + amt.toFixed(2) + '\n\n'
+    + 'The number stays on the books as VOID and is never reused.\n'
+    + 'The credit comes off this customer’s balance.\n'
+    + 'The goods are NOT put into stock.\n\n'
+    + 'Then make a new RA on this order with the right counts.')) return;
+  const _old = { status: ret.status, cmStatus: ret.cmStatus, invStatus: ret.invStatus };
+  ret.status = 'void'; ret.cmStatus = 'void'; ret.invStatus = 'done';
+  ret.voidedAt = new Date().toISOString();
+  ret.voidedBy = (SESS&&SESS.email)||'';
+  rec.meta = rec.meta||{};
+  rec.meta._returns = recReturns(rec).map(r=>r.ra===ra?ret:r);
+  try{
+    await sbSaveRow('/rest/v1/pr_orders?base=eq.'+encodeURIComponent(base),
+      {meta:rec.meta, updated_at:new Date().toISOString()}, 'Credit memo ' + cm + ' VOID');
+  }catch(e){
+    ret.status=_old.status; ret.cmStatus=_old.cmStatus; ret.invStatus=_old.invStatus;
+    try{ delete ret.voidedAt; delete ret.voidedBy; }catch(_e){}
+    rec.meta._returns = recReturns(rec).map(r=>r.ra===ra?ret:r);
+    alert('⛔ NOTHING WAS SAVED\n\n' + ((e&&e.message)||e)
+      + '\n\nThe credit memo is unchanged. Log out and back in, then try again.');
+    return;
+  }
+  logHist(base, '🚫 Credit memo VOID - ' + ra + ' · ' + cm + ' $' + amt.toFixed(2)
+    + ' (number retired, never reused)');
+  const m=document.getElementById('modal-radetail'); if(m) m.remove();
+  renderSaved();
+  showToast('🚫 ' + cm + ' VOID - now make a new RA with the right counts');
 }
 // ═══ 📦 Receive & Confirm → 재고 복구 + 📝 Credit Memo 발행 (v500) ═══
 // PC Room B-grade(bqty) 에 수량 추가 — 반품 B-grade 복구용 (v501)
@@ -7761,9 +7816,9 @@ function openReturnReceive(base, ra){
       <td style="border:1px solid #e5e7eb;padding:5px 8px;text-align:center;">${esc(l.size)}</td>
       <td style="border:1px solid #e5e7eb;padding:5px 8px;font-size:10.5px;color:#9a3412;">${esc(l.reason||ret.reason||'')}</td>
       <td style="border:1px solid #e5e7eb;padding:5px 8px;text-align:right;color:#888;">${rq.toLocaleString()}</td>
-      <td style="border:1px solid #e5e7eb;padding:4px 6px;text-align:right;white-space:nowrap;background:#f0fdf4;"><input class="fi num rr-a" data-i="${i}" type="number" min="0" value="${rq}" oninput="rrRecalc('${esc(base)}','${esc(ra)}')" style="width:72px;font-weight:800;text-align:right;color:#166534;"> <span class="chip chip-${toWh}" style="font-size:9px;padding:1px 5px;">${toWh}</span></td>
-      <td style="border:1px solid #e5e7eb;padding:4px 6px;text-align:right;background:#fffbeb;"><input class="fi num rr-b" data-i="${i}" type="number" min="0" value="0" oninput="rrRecalc('${esc(base)}','${esc(ra)}')" style="width:66px;font-weight:800;text-align:right;color:#b45309;"></td>
-      <td style="border:1px solid #e5e7eb;padding:4px 6px;text-align:right;background:#fef2f2;"><input class="fi num rr-f" data-i="${i}" type="number" min="0" value="0" oninput="rrRecalc('${esc(base)}','${esc(ra)}')" style="width:66px;font-weight:800;text-align:right;color:#b91c1c;"></td>
+      <td style="border:1px solid #e5e7eb;padding:4px 6px;text-align:right;white-space:nowrap;background:#f0fdf4;"><input class="fi num rr-a" data-i="${i}" data-cap="${rq}" type="number" min="0" value="${rq}" oninput="rrRecalc('${esc(base)}','${esc(ra)}')" style="width:72px;font-weight:800;text-align:right;color:#166534;"> <span class="chip chip-${toWh}" style="font-size:9px;padding:1px 5px;">${toWh}</span></td>
+      <td style="border:1px solid #e5e7eb;padding:4px 6px;text-align:right;background:#fffbeb;"><input class="fi num rr-b" data-i="${i}" type="number" min="0" value="0" oninput="rrGradeIn('${esc(base)}','${esc(ra)}',${i})" style="width:66px;font-weight:800;text-align:right;color:#b45309;"></td>
+      <td style="border:1px solid #e5e7eb;padding:4px 6px;text-align:right;background:#fef2f2;"><input class="fi num rr-f" data-i="${i}" type="number" min="0" value="0" oninput="rrGradeIn('${esc(base)}','${esc(ra)}',${i})" style="width:66px;font-weight:800;text-align:right;color:#b91c1c;"></td>
       <td style="border:1px solid #e5e7eb;padding:4px 6px;text-align:right;"><input class="fi num rr-price" data-i="${i}" type="number" min="0" step="0.01" value="${price.toFixed(2)}"${nc?' readonly title="Overship — never billed, so no credit is due"':''} oninput="rrRecalc('${esc(base)}','${esc(ra)}')" style="width:76px;text-align:right;${nc?'background:#e0f2fe;color:#0369a1;font-weight:800;':''}"></td>
       <td style="border:1px solid #e5e7eb;padding:5px 8px;text-align:right;color:#374151;font-weight:700;" class="rr-recv" data-i="${i}">${rq.toLocaleString()}</td>
       <td style="border:1px solid #e5e7eb;padding:5px 8px;text-align:right;font-weight:800;" class="rr-amt" data-i="${i}">$${(rq*price).toFixed(2)}</td>
@@ -7802,9 +7857,10 @@ function openReturnReceive(base, ra){
           <div style="font-size:10.5px;color:#64748b;margin-top:5px;">Leave it blank and the next number comes from the shared invoice counter. Type a number only when a credit memo with that number has <b>already gone to the customer</b> — then our books match what they are holding.</div>
         </div>`; })()}
     </div>
-    <div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end;">
+    <div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;">
+      <div id="rr-over" style="display:none;margin-right:auto;max-width:620px;font-size:11px;font-weight:800;color:#b91c1c;background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:6px 10px;line-height:1.45;"></div>
       <button class="btn" onclick="document.getElementById('modal-rareceive').remove()">Cancel</button>
-      <button class="btn btn-primary" style="background:#16a34a;border-color:#16a34a;" onclick="returnReceiveConfirm('${esc(base)}','${esc(ra)}')">${raIsReplace(ret) ? '✓ Confirm receipt (replaced &mdash; no credit memo)' : '✓ Confirm receipt &amp; issue credit memo'}</button>
+      <button class="btn btn-primary" id="rr-go" style="background:#16a34a;border-color:#16a34a;" onclick="returnReceiveConfirm('${esc(base)}','${esc(ra)}')">${raIsReplace(ret) ? '✓ Confirm receipt (replaced &mdash; no credit memo)' : '✓ Confirm receipt &amp; issue credit memo'}</button>
     </div></div>`;
   document.body.appendChild(div);
   rrRecalc(base, ra);
@@ -7812,25 +7868,66 @@ function openReturnReceive(base, ra){
 function rrRecalc(base, ra){
   const div=document.getElementById('modal-rareceive'); if(!div) return;
   let total=0;
+  let _over = 0;
   div.querySelectorAll('.rr-a').forEach(inp=>{
     const i=inp.dataset.i;
     const a=Math.max(0, parseInt(inp.value)||0);
     const b=Math.max(0, parseInt((div.querySelector('.rr-b[data-i="'+i+'"]')||{}).value)||0);
     const f=Math.max(0, parseInt((div.querySelector('.rr-f[data-i="'+i+'"]')||{}).value)||0);
     const recv=a+b+f;
+    /* RRBAD-1 - RA 수량보다 많이 받은 줄은 빨갛게. 확정에서 막는다. */
+    const cap=Math.max(0, parseInt(inp.dataset.cap)||0);
+    if(cap && recv>cap) _over++;
     /* RAUNLOCK-1 - 화면에서 되돌린 것을 그대로 따른다 (예전엔 저장된 값을 다시 읽어 되돌아갔다) */
     const price=rrNcOf(i) ? 0 : (Number((div.querySelector('.rr-price[data-i="'+i+'"]')||{}).value)||0);
     const amt=recv*price; total+=amt;
-    const rc=div.querySelector('.rr-recv[data-i="'+i+'"]'); if(rc) rc.textContent=recv.toLocaleString();
+    const rc=div.querySelector('.rr-recv[data-i="'+i+'"]');
+    if(rc){
+      rc.textContent=recv.toLocaleString();
+      const bad = !!(cap && recv>cap);
+      rc.style.color = bad ? '#b91c1c' : '#374151';
+      rc.style.background = bad ? '#fef2f2' : '';
+      rc.title = bad ? ('More than the RA quantity (' + cap + '). Good + B + Failed must add up to what came back, not to each other.') : '';
+    }
     const cell=div.querySelector('.rr-amt[data-i="'+i+'"]'); if(cell) cell.textContent='$'+amt.toFixed(2);
   });
   const tt=document.getElementById('rr-total'); if(tt) tt.textContent='$'+total.toFixed(2);
+  /* RRBAD-1 - 넘친 줄이 있으면 화면에 적고, 확정 단추를 잠근다 */
+  window._rrOver = _over;
+  const ow=document.getElementById('rr-over');
+  if(ow){
+    ow.textContent = _over ? ('\u26a0 ' + _over + ' line(s) add up to MORE than the RA quantity \u2014 Good + B + Failed is the split of what came back, not extra rows. Fix them before confirming.') : '';
+    ow.style.display = _over ? '' : 'none';
+  }
+  const go=document.getElementById('rr-go');
+  if(go){ go.disabled = !!_over; go.style.opacity = _over ? '.45' : ''; go.style.cursor = _over ? 'not-allowed' : ''; }
+}
+/* ===== RRBAD-1 (2026-12-09) =====
+   [stated] 하윤: "bad에 수량을 넣으면 good은 그 수량만큼 사라지게 만들어야하는거 아닌가?"
+   🔴 왜: GOOD 칸이 처음부터 RA 수량으로 채워져 있는데 recv = a+b+f 라서,
+      BAD 에 숫자를 치고 GOOD 을 안 지우면 **두 배**가 된다.
+      2026-12-08 Design Ink CM 0265750: 25장이 50장으로 세어져 $80 대신 $160 이 나갔다.
+   ⭐ 고친 방법: B/FAILED 를 치면 GOOD 을 `cap - b - f` 로 다시 맞춘다.
+      GOOD 을 직접 치는 것은 그대로 둔다 (오출고 등 넘칠 수 있는 경우가 있다) -
+      대신 넘치면 빨갛게 표시하고 확정을 잠근다. */
+function rrGradeIn(base, ra, i){
+  const div=document.getElementById('modal-rareceive'); if(!div) return;
+  const pick=function(c){ return div.querySelector(c+'[data-i="'+i+'"]'); };
+  const ai=pick('.rr-a'), bi=pick('.rr-b'), fi=pick('.rr-f');
+  if(ai){
+    const cap=Math.max(0, parseInt(ai.dataset.cap)||0);
+    const b=Math.max(0, parseInt(bi&&bi.value)||0);
+    const f=Math.max(0, parseInt(fi&&fi.value)||0);
+    ai.value = Math.max(0, cap - b - f);
+  }
+  rrRecalc(base, ra);
 }
 async function returnReceiveConfirm(base, ra){
   const rec=savedCache.find(s=>s.base===base); if(!rec) return;
   const ret=recReturns(rec).find(r=>r.ra===ra); if(!ret || ret.status==='received') return;
   const div=document.getElementById('modal-rareceive'); if(!div) return;
   const recvLines=[]; let creditAmt=0, totA=0, totB=0, totF=0;
+  const _overLines=[];                                   /* RRBAD-1 */
   (ret.lines||[]).forEach((l,i)=>{
     const a=Math.max(0, parseInt((div.querySelector('.rr-a[data-i="'+i+'"]')||{}).value)||0);
     const b=Math.max(0, parseInt((div.querySelector('.rr-b[data-i="'+i+'"]')||{}).value)||0);
@@ -7841,8 +7938,18 @@ async function returnReceiveConfirm(base, ra){
     const _nc = rrNcOf(i);
     const price = _nc ? 0 : (Number((div.querySelector('.rr-price[data-i="'+i+'"]')||{}).value)||Number(l.price)||rrOrigPrice(base, l)||0);
     creditAmt+=recv*price; totA+=a; totB+=b; totF+=f;
+    /* RRBAD-1 - RA 수량보다 많이 센 줄은 여기서 멈춘다 (화면 잠금만으로는 모자라다) */
+    const cap=Math.max(0, Number(l.qty)||0);
+    if(cap && recv>cap) _overLines.push(String(l.style)+' '+String(l.color)+' '+String(l.size)+': '+a+' + '+b+' + '+f+' = '+recv+'  (RA says '+cap+')');
     recvLines.push(Object.assign({}, l, {receivedQty:recv, gradeA:a, gradeB:b, failed:f, restockA:a, restockB:b, restockQty:a+b, price:price, noCredit:_nc}));
   });
+  if(_overLines.length){
+    alert('\u26d4 These lines add up to MORE than the RA quantity:\n\n  '
+      + _overLines.join('\n  ')
+      + '\n\nGood / B Grade / Failed is how the returned pieces SPLIT \u2014 they are not separate counts.'
+      + '\nFix them and press Confirm again. Nothing was saved.');
+    return;
+  }
   creditAmt=Math.round(creditAmt*100)/100;
   const restockA=totA, restockB=totB, restockTot=totA+totB;
   const ncPcs = recvLines.filter(l=>l.noCredit).reduce((a,l)=>a+(Number(l.receivedQty)||0),0);
@@ -15420,8 +15527,12 @@ function memoHistRows(base){
                : (raIsBulk(r)
                    ? (r.ra + ' — multi-PO return · ' + ((r.pos && r.pos.length) || 1) + ' POs · ' + pcs.toLocaleString() + ' pcs')
                    : ('RA ' + r.ra + ' — return received')));
+    /* RAVOID-1 - 무른 건은 돈이 0 이다. 줄은 남긴다 (번호가 어디로 갔는지 답해야 한다) */
+    let _void = false; try{ _void = (retCmStatus(r) === 'void'); }catch(e){}
     rows.push({ kind:'ra', sub:sub, wh:'', ref:rc.cm, ra:r.ra, at:rc.at||'', by:rc.by||'',
-      amt:Number(rc.creditAmount)||0, note:note, lines:Array.isArray(rc.lines)?rc.lines:[], file:false });
+      amt: _void ? 0 : (Number(rc.creditAmount)||0),
+      note: _void ? (note + ' \u2014 VOID $' + (Number(rc.creditAmount)||0).toFixed(2) + ' (number retired)') : note,
+      lines:Array.isArray(rc.lines)?rc.lines:[], file:false });
   });
   rows.sort((a,b)=>String(b.at).localeCompare(String(a.at)));   // 최신순
   return rows;
@@ -60254,6 +60365,9 @@ function cmNextStep(ret){
      이라고 해 놓고 누르면 'Confirm receipt 먼저' 라고 꾸중하는 막다른 길이 됐다.
      v1294 RSARRIVE-1 이 📦 Return Stock 큐에서 고친 바로 그 판정인데 이 알약만 빠져 있었다.
      ⚠ 여기 한 군데서만 판정한다 - 누르는 자리(cmDoneGo)가 이 key 를 그대로 본다. */
+  /* RAVOID-1 - 무른 건은 더 할 일이 없다. 이 줄이 없으면 'finished' 로 보인다 */
+  try{ if(ret && retCmStatus(ret) === 'void')
+    return { key:'void', label:'🚫 VOID', color:'#b91c1c', bg:'#fef2f2' }; }catch(e){}
   if(!(ret && ret.received)){
     return (ret && ret.status === 'arrived')
       ? { key:'recv', label:'\u2713 confirm receipt', color:'#166534', bg:'#f0fdf4' }
@@ -60283,7 +60397,7 @@ function cmDoneRows(){
       if(!r || !raCreditSettled(r)) return;
       const rc = r.received || {};
       out.push({ base:s.base, ra:r.ra, po:(typeof cmPoOf==='function')?cmPoOf(s,r):((s.meta&&s.meta.po)||''), cust:(s.meta&&s.meta.cust)||'',
-                 cm:rc.cm||'', amt:Number(rc.creditAmount)||0, at:rc.at||'',
+                 cm:rc.cm||'', amt:(function(){ try{ return retCmStatus(r)==='void' ? 0 : (Number(rc.creditAmount)||0); }catch(e){ return Number(rc.creditAmount)||0; } })(), at:rc.at||'',
                  rep:raIsReplace(r),                      /* REPLACED-1 */
                  pcs:Number(rc.restockTotal)||0, step:cmNextStep(r) });
     });
