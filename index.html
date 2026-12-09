@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1474</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1475</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -56622,8 +56622,8 @@ async function openCustPrices(cust){
       <!-- PSORDER-1 - 줄을 손으로 끌어 놓는다. 빈 줄로 묶음을 나눈다 -->
       <button class="btn btn-sm" onclick="psOrdAddGap()" title="Add a blank line, then drag it between two groups">➕ Blank line</button>
       <button class="btn btn-sm" onclick="psOrdReset()" title="Put every line back in style-number order">↺ Order</button>
-      <!-- PSTIERCOL-1 - 오른쪽에 다섯 등급 가격을 펼친다 -->
-      <button class="btn btn-sm" id="ps-tiercol-btn" onclick="psTierToggle()" title="Show the WEBSITE / TIER 3 / TIER 2 / TIER 1 / BEST price for every line, right next to this customer's price. Click a number to put it on this sheet.">🪜 Tier prices</button>
+      <!-- PSTIERWIN-1 - 다섯 등급 가격을 **따로 뜨는 창**에서 본다 (이 표에는 안 들어간다) -->
+      <button class="btn btn-sm" id="ps-tiercol-btn" style="display:none;" onclick="psTierWindow()" title="Open the WEBSITE / TIER 3 / TIER 2 / TIER 1 / BEST table in a separate window, so you can put it side by side with this sheet. Nothing about the tiers is shown on this sheet, the PDF or the email.">🪜 Tier prices</button>
       <!-- PSHIST-1 - 지난 오더에서 빠진 가격을 끌어온다. 채울 게 없으면 안 보인다 -->
       <button class="btn btn-sm" id="ps-hist-btn" style="display:none;background:#fffbeb;color:#92400e;border-color:#fcd34d;font-weight:800;" onclick="psHistOpen()" title="This customer has bought styles that have no price on this sheet. Pull the price they actually paid.">📜 From orders</button>
       <!-- PSTIER-1 - 거래처에 적어 둔 등급에서 채운다. 이미 값이 있는 줄은 사람이 체크해야 바뀐다 -->
@@ -56989,86 +56989,129 @@ function psFootUpdate(){
    따로 표를 만들지 않고 같은 표에 칸을 더한다 - 줄이 저절로 맞고 스크롤도 하나다.
    (따로 그리면 2314 처럼 설명이 네 줄인 줄에서 어긋난다)
    숫자를 누르면 그 값이 이 거래처 가격표로 들어간다 (물어본 뒤에). */
-let _psTiers = true;
 function psTierCols(){ try{ return (TP_LEVELS && TP_LEVELS.length) ? TP_LEVELS : []; }catch(e){ return []; } }
 function psTierMine(){ try{ return psTierOf() || ''; }catch(e){ return ''; } }
 function psTierFieldsFor(x){
   try{ return tpTierFieldsOf({ category: x.cat }); }catch(e){ return ['base_price']; }
 }
 function psTierNum(v){ return (v==null||v===''||isNaN(parseFloat(v))) ? null : Math.round(parseFloat(v)*100)/100; }
-function psTierToggle(){ _psTiers = !_psTiers; renderPsSheet(); }
-function psTierHeadHtml(){
-  if(!_psTiers) return '';
-  const mine = psTierMine();
-  return psTierCols().map(function(p, i){
-    const on = (p[0] === mine);
-    return '<th style="width:64px;font-size:9.5px;white-space:nowrap;'
-      + (i===0 ? 'border-left:2px solid #94a3b8;' : '')
-      + (on ? 'background:#065f46;color:#fff;' : '') + '">'
-      + esc(p[1]) + '</th>';
-  }).join('');
+/* ===== PSTIERWIN-1 (2026-12-09) - 등급표를 **따로 뜨는 창**으로 =====
+   [stated] 하윤: "내가 생각했던거는 tier pricing 버튼 누르면 그냥 separate 창으로 떠서
+            내가 그냥 창 두개 뛰어놓고 보면서 하는거"
+   [stated] 하윤: "저 tier가 거래처에게 새어 나간다던지 하면 안돼"
+   그래서 거래처 가격표(화면·PDF·메일)에는 등급이 한 글자도 안 들어간다.
+   보고 싶을 때만 창을 띄우고, 다 보면 닫는다. 단추도 원가를 볼 수 있는 사람에게만 보인다. */
+function psTierWinRows(){
+  const out = [];
+  ['adult','kids'].forEach(function(tab){
+    let keys = [];
+    try{ keys = psOrdFull(tab); }catch(e){ keys = []; }
+    const byId = {};
+    try{
+      psRows().filter(function(x){ return tab === 'kids' ? psIsKid(x) : !psIsKid(x); })
+              .forEach(function(x){ byId[x.st] = x; });
+    }catch(e){}
+    keys.forEach(function(k){
+      if(typeof psIsGap === 'function' && psIsGap(k)) return;
+      const x = byId[k]; if(x) out.push(x);
+    });
+    /* 차례 목록에 없는 스타일도 빠뜨리지 않는다 */
+    Object.keys(byId).forEach(function(st){
+      if(keys.indexOf(st) < 0) out.push(byId[st]);
+    });
+  });
+  return out;
 }
-function psTierCellsHtml(x){
-  if(!_psTiers) return '';
+function psTierWindow(){
+  if(typeof canSeeCost === 'function' && !canSeeCost()){ showToast('⚠ Owner / Accounting only'); return; }
+  if(!_tp){ showToast('⚠ The tier table is not loaded — close and reopen this price sheet'); return; }
   const mine = psTierMine();
-  const fields = psTierFieldsFor(x);
-  const p = x.p || {};
-  return psTierCols().map(function(pr, i){
-    const lvl = pr[0], on = (lvl === mine);
-    const row = (typeof _tp !== 'undefined' && _tp && _tp[x.st]) ? _tp[x.st][lvl] : null;
-    const body = fields.map(function(f){
-      const tv = row ? psTierNum(row[f]) : null;
-      const cv = psTierNum(p[f]);
-      if(tv == null || tv <= 0) return '<div style="color:#d1d5db;">—</div>';
-      /* 이 거래처 등급 칸에서만 색을 준다 - 다섯 칸을 다 칠하면 아무 말도 안 하는 것과 같다 */
-      let col = '#475569';
-      if(on && cv != null && cv > 0) col = (cv < tv) ? '#15803d' : (cv > tv ? '#b91c1c' : '#475569');
-      let lbl = '';
-      if(fields.length > 1){
-        try{ lbl = tpSizeLbl({ category: x.cat }, f === 'price_2t') || ''; }catch(e){ lbl = ''; }
-      }
-      const same = (cv != null && cv === tv);
-      return '<div style="line-height:1.35;"><a href="javascript:void(0)"'
-        + ' onclick="psTierPut(\'' + esc(x.st) + '\',\'' + f + '\',' + tv.toFixed(2) + ',\'' + lvl + '\')"'
-        + ' title="' + esc(pr[1]) + ' $' + tv.toFixed(2)
-        + (same ? ' · same as this sheet' : ' · click to put it on this sheet') + '"'
-        + ' style="text-decoration:none;font-family:Consolas,monospace;font-weight:' + (on ? '800' : '600')
-        + ';color:' + col + ';">'
-        + (lbl ? ('<span style="font-size:8.5px;color:#94a3b8;font-weight:600;margin-right:3px;">' + esc(lbl) + '</span>') : '')
-        + tv.toFixed(2) + '</a></div>';
+  const cols = psTierCols();
+  const ps   = _imsPS[_psGk] || { rows:{} };
+  const rows = psTierWinRows();
+  const esc2 = function(v){ return String(v==null?'':v).replace(/[&<>"]/g, function(c){
+    return ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[c]; }); };
+
+  let body = '';
+  rows.forEach(function(x){
+    const fields = psTierFieldsFor(x);
+    const cur = (ps.rows || {})[x.st] || {};
+    const tr = (_tp && _tp[x.st]) ? _tp[x.st] : null;
+    const cells = cols.map(function(pr){
+      const on = (pr[0] === mine);
+      const txt = fields.map(function(f){
+        const tv = tr && tr[pr[0]] ? psTierNum(tr[pr[0]][f]) : null;
+        if(tv == null || tv <= 0) return '<div class="n">—</div>';
+        let lbl = '';
+        if(fields.length > 1){ try{ lbl = tpSizeLbl({ category:x.cat }, f === 'price_2t') || ''; }catch(e){} }
+        return '<div class="n">' + (lbl ? '<i>' + esc2(lbl) + '</i>' : '') + tv.toFixed(2) + '</div>';
+      }).join('');
+      return '<td class="' + (on ? 'mine' : '') + '">' + txt + '</td>';
     }).join('');
-    return '<td style="text-align:right;white-space:nowrap;font-size:11px;padding:3px 6px;'
-      + (i===0 ? 'border-left:2px solid #94a3b8;' : '')
-      + (on ? 'background:#f0fdf4;' : 'background:#fafafa;') + '">' + body + '</td>';
+    const ours = fields.map(function(f){
+      const cv = psTierNum(cur[f]);
+      const tv = (tr && mine && tr[mine]) ? psTierNum(tr[mine][f]) : null;
+      if(cv == null || cv <= 0) return '<div class="n blank">—</div>';
+      let k = '';
+      if(tv != null && tv > 0) k = (cv < tv) ? ' lo' : (cv > tv ? ' hi' : '');
+      let lbl = '';
+      if(fields.length > 1){ try{ lbl = tpSizeLbl({ category:x.cat }, f === 'price_2t') || ''; }catch(e){} }
+      return '<div class="n' + k + '">' + (lbl ? '<i>' + esc2(lbl) + '</i>' : '') + cv.toFixed(2) + '</div>';
+    }).join('');
+    body += '<tr><td class="st">' + esc2(x.st) + '</td><td class="ds">' + esc2(x.desc)
+          + '</td><td class="ours">' + ours + '</td>' + cells + '</tr>';
+  });
+
+  const head = cols.map(function(pr){
+    return '<th class="' + (pr[0] === mine ? 'mine' : '') + '">' + esc2(pr[1]) + '</th>';
   }).join('');
-}
-/* 등급 숫자를 누르면 이 거래처 가격표에 넣는다. 돈이 바뀌므로 반드시 물어본다. */
-async function psTierPut(st, field, val, lvl){
-  const ps = _imsPS[_psGk]; if(!ps){ showToast('⚠ IMS not linked'); return; }
-  const cur = (ps.rows && ps.rows[st]) || {};
-  const n = psTierNum(cur[field]);
-  const v = psTierNum(val);
-  if(v == null) return;
-  if(n === v){ showToast('✓ Already $' + v.toFixed(2)); return; }
-  let name = lvl; try{ name = custTierLabel(lvl) || lvl; }catch(e){}
-  let flbl = field; try{ flbl = (PSH_LBL && PSH_LBL[field]) || field; }catch(e){}
-  if(!confirm('Put the ' + name + ' price on this sheet?\n\n'
-    + st + '  ·  ' + flbl + '\n'
-    + (n == null ? '(blank)' : ('$' + n.toFixed(2))) + '   →   $' + v.toFixed(2))) return;
-  await psSet(st, field, v);
-  renderPsSheet();
-  showToast('✓ ' + st + ' ' + flbl + ' — ' + name + ' $' + v.toFixed(2));
+  const mineLbl = mine ? ((typeof custTierLabel === 'function' && custTierLabel(mine)) || mine) : '';
+
+  const html = '<!doctype html><html><head><meta charset="utf-8">'
+    + '<title>Tier prices — ' + esc2(_psCust) + '</title><style>'
+    + 'body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:#f8fafc;color:#0f2a4a;}'
+    + '.bar{position:sticky;top:0;background:#0f2a4a;color:#fff;padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;z-index:2;}'
+    + '.bar b{font-size:14px;} .bar .cust{color:#93c5fd;font-weight:800;}'
+    + '.bar .tier{background:#065f46;border-radius:14px;padding:2px 10px;font-size:11px;font-weight:800;}'
+    + '.bar button{margin-left:auto;background:#fff;color:#0f2a4a;border:0;border-radius:7px;padding:5px 12px;font-weight:800;cursor:pointer;}'
+    + '.warn{background:#fef2f2;color:#b91c1c;border-bottom:1px solid #fca5a5;padding:6px 14px;font-size:11.5px;font-weight:800;}'
+    + 'table{border-collapse:collapse;width:100%;font-size:12px;}'
+    + 'th{position:sticky;top:0;background:#1e3a5f;color:#cbd5e1;font-size:10px;padding:7px 6px;white-space:nowrap;}'
+    + 'thead tr{position:sticky;top:0;}'
+    + 'th.mine{background:#065f46;color:#fff;} td.mine{background:#f0fdf4;}'
+    + 'td{border-bottom:1px solid #e5e7eb;padding:4px 6px;text-align:right;white-space:nowrap;vertical-align:top;}'
+    + 'td.st{text-align:left;font-family:Consolas,monospace;font-weight:800;}'
+    + 'td.ds{text-align:left;color:#64748b;font-size:11px;max-width:230px;white-space:normal;}'
+    + 'td.ours{background:#eff6ff;font-weight:800;border-left:2px solid #93c5fd;border-right:2px solid #94a3b8;}'
+    + '.n{font-family:Consolas,monospace;line-height:1.35;} .n i{font-size:8.5px;color:#94a3b8;font-style:normal;margin-right:3px;}'
+    + '.n.lo{color:#15803d;} .n.hi{color:#b91c1c;} .n.blank{color:#cbd5e1;}'
+    + 'tbody tr:nth-child(even){background:#fcfdff;}'
+    + '</style></head><body>'
+    + '<div class="bar"><b>🪜 Tier prices</b><span class="cust">' + esc2(_psCust) + '</span>'
+    + (mineLbl ? ('<span class="tier">' + esc2(mineLbl) + '</span>') : '<span class="tier" style="background:#92400e;">no tier set</span>')
+    + '<button onclick="try{window.opener.psTierWindow()}catch(e){location.reload()}">↻ Refresh</button></div>'
+    + '<div class="warn">Internal only — do not show this window to a customer.</div>'
+    + '<table><thead><tr><th style="text-align:left;">STYLE #</th><th style="text-align:left;">DESCRIPTION</th>'
+    + '<th style="background:#1d4ed8;color:#fff;">THIS CUSTOMER</th>' + head + '</tr></thead><tbody>'
+    + (body || '<tr><td colspan="8" style="padding:16px;color:#94a3b8;">No styles</td></tr>')
+    + '</tbody></table></body></html>';
+
+  let w = null;
+  try{ w = window.open('', 'pstierwin', 'width=1000,height=1000,scrollbars=yes,resizable=yes'); }catch(e){}
+  if(!w){ showToast('⚠ The browser blocked the window — allow pop-ups for psflowx.com and press it again'); return; }
+  try{ w.document.open(); w.document.write(html); w.document.close(); w.focus(); }
+  catch(e){ showToast('⚠ Could not draw the window: ' + (e.message || e)); return; }
+  showToast('🪜 Tier prices opened in its own window — put it next to this one');
 }
 function renderPsSheet(){
   const el = document.getElementById('ps-body'); if(!el) return;
   const ta=document.getElementById('ps-tab-adult'), tk=document.getElementById('ps-tab-kids');
   if(ta) ta.style.cssText = _psTab==='adult' ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:800;' : '';
   if(tk) tk.style.cssText = _psTab==='kids' ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:800;' : '';
-  /* PSTIERCOL-1 - 켜져 있는지 단추에 보인다 */
+  /* PSTIERWIN-1 - 등급은 따로 뜨는 창에서 본다. 이 표에는 한 글자도 안 들어간다.
+     단추는 원가를 볼 수 있는 사람(사장·회계)에게만 보인다 */
   const _tc = document.getElementById('ps-tiercol-btn');
-  if(_tc) _tc.style.cssText = _psTiers ? 'background:#065f46;color:#fff;border-color:#065f46;font-weight:800;' : '';
-  const _card = document.getElementById('ps-card');
-  if(_card) _card.style.width = _psTiers ? '1480px' : '1050px';
+  if(_tc) _tc.style.display = (typeof canSeeCost === 'function' && !canSeeCost()) ? 'none' : '';
   const rows = psRows().filter(x=> _psTab==='kids' ? psIsKid(x) : !psIsKid(x));
   /* PSORDER-1 - 보이는 줄을 스타일 번호로 찾을 수 있게 해 두고, 차례는 저장된 목록을 따른다 */
   const _byId = {}; rows.forEach(function(x){ _byId[x.st] = x; });
@@ -57119,7 +57162,7 @@ function renderPsSheet(){
         ${kcell('price_juvy', isJv)}
         ${kcell('price_youth', isYt)}
         ${kcell('price_2t', isKid)}
-        ${kcell('base_price', isKid)}${psTierCellsHtml(x)}${tail}</tr>`;
+        ${kcell('base_price', isKid)}${tail}</tr>`;
     }
     const b = num(p.base_price);
     const auto = s2 => b!=null ? '$'+(b+psUp(s2)).toFixed(2) : '—';
@@ -57131,7 +57174,7 @@ function renderPsSheet(){
       <td>${inp(x.st,'price_2xl',p.price_2xl,auto('2XL'))}</td>
       <td>${inp(x.st,'price_3xl',p.price_3xl,auto('3XL'))}</td>
       <td>${has('4xl') ? inp(x.st,'price_4xl',p.price_4xl,auto('4XL')) : '<span class="muted">—</span>'}</td>
-      <td>${has('5xl') ? inp(x.st,'price_5xl',p.price_5xl,auto('5XL')) : '<span class="muted">—</span>'}</td>${psTierCellsHtml(x)}${tail}</tr>`;
+      <td>${has('5xl') ? inp(x.st,'price_5xl',p.price_5xl,auto('5XL')) : '<span class="muted">—</span>'}</td>${tail}</tr>`;
   };
   /* PSORDER-1 - 저장된 차례대로 그린다. 걸러진 스타일은 건너뛰고,
      빈 줄은 검색·필터가 없을 때만 그린다 (화면이 일부일 때 빈 줄은 뜻이 없다) */
@@ -57139,7 +57182,7 @@ function renderPsSheet(){
     if(psIsGap(k)){
       if(!_canDrag) return '';
       return _trOpen(k, ' style="background:#f8fafc;"') + _handle(k)
-        + '<td colspan="' + (_psTiers ? (9 + psTierCols().length) : 9) + '" style="padding:0;height:13px;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;"></td>'
+        + '<td colspan="9" style="padding:0;height:13px;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;"></td>'
         + '<td style="text-align:center;padding:0;"><a href="javascript:void(0)" onclick="psOrdDelGap(\'' + esc(k) + '\')"'
         + ' title="Remove this blank line" style="text-decoration:none;color:#b91c1c;font-size:12px;">\u2715</a></td></tr>';
     }
@@ -57153,8 +57196,8 @@ function renderPsSheet(){
   const _psSomeOn = _psOn > 0 && !_psAllOn;
   const _hdrDrag = '<th style="width:22px;" title="Drag the handle to move a line"></th>';
   const head = _psTab==='kids'
-    ? `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>TODDLER<br><span style="font-weight:400;font-size:9px;">2T-4T</span></th><th>JUVY<br><span style="font-weight:400;font-size:9px;">S-L</span></th><th>YOUTH<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">2T-5T</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th>${psTierHeadHtml()}<th>NOTES</th></tr>`
-    : `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>XS–XL</th><th>2XL</th><th>3XL</th><th>4XL</th><th>5XL</th>${psTierHeadHtml()}<th>NOTES</th></tr>`;
+    ? `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>TODDLER<br><span style="font-weight:400;font-size:9px;">2T-4T</span></th><th>JUVY<br><span style="font-weight:400;font-size:9px;">S-L</span></th><th>YOUTH<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">2T-5T</span></th><th>KIDS<br><span style="font-weight:400;font-size:9px;">XS-XL</span></th><th>NOTES</th></tr>`
+    : `<tr>${_hdrDrag}<th style="width:36px;"><input type="checkbox" id="ps-all" ${_psAllOn?'checked':''} title="Select all / unselect all" onchange="psSelectAll(this.checked)" style="width:14px;height:14px;"></th><th>STYLE #</th><th class="tl">DESCRIPTION</th><th class="tl">FABRIC</th><th>XS–XL</th><th>2XL</th><th>3XL</th><th>4XL</th><th>5XL</th><th>NOTES</th></tr>`;
   /* PSORDER-2 - 집고 있는 동안에는 무엇을 해야 하는지 맨 위에 적어 둔다 */
   const _pickBar = (_canDrag && _psPick)
     ? ('<div style="position:sticky;top:0;z-index:3;background:#fef3c7;border-bottom:2px solid #fcd34d;'
@@ -57164,7 +57207,7 @@ function renderPsSheet(){
        + '(top half = above that line, bottom half = below)</span>'
        + '<button class="btn btn-sm" style="margin-left:auto;" onclick="psPickCancel()">Cancel</button></div>')
     : '';
-  el.innerHTML = _pickBar + `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:${_pickBar?'34px':'0'};z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="${_psTiers ? (12 + psTierCols().length) : 12}" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
+  el.innerHTML = _pickBar + `<table class="etbl" style="font-size:12px;"><thead style="position:sticky;top:${_pickBar?'34px':'0'};z-index:2;">${head}</thead><tbody>${body || `<tr><td colspan="12" class="muted" style="padding:14px;">No styles</td></tr>`}</tbody></table>`;
   /* PSORDER-2 - 끄는 동안 칸 가장자리에서 저절로 굴러가게 한다 */
   try{
     el.ondragover = function(e){ if(_psDragKey){ e.preventDefault(); psAutoScroll(e); } };
