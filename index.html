@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1483</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1484</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -55370,7 +55370,10 @@ async function cmSetTier(k, val){
   try{ nm = custNameOfKey(k) || k; }catch(e){}
   try{ await custTierMoveAsk(nm, before); }catch(e){}
 }
-/* 가격표를 읽고, 바뀔 줄이 있으면 확인 창을 띄운다 */
+/* PINKEEP-1 - [stated] 2026-12-10 하윤: 등급을 바꾸면 **바로** 가격이 따라간다.
+   단, ✓ On purpose 로 핀을 박은 줄은 안 건드린다 (psTierScan 이 이미 걸러낸다).
+   끝나면 몇 줄을 옮겼고 몇 줄을 지켰는지 띄우고, 되돌릴 길을 같이 내준다. */
+let _tierMoveUndo = null;
 async function custTierMoveAsk(name, fromLvl){
   const want = custKey(custGroupName(name));
   const open = document.getElementById('modal-cprice');
@@ -55385,10 +55388,88 @@ async function custTierMoveAsk(name, fromLvl){
     if(!ps) return;                                      /* 가격표가 없으면 옮길 것도 없다 */
     if(!_tp) await tpLoad();
   }catch(e){ return; }
+
+  const lvl = psTierOf();
   let rows = []; try{ rows = psTierScan(); }catch(e){ rows = []; }
-  if(!rows.length){ showToast('\u2713 Every price already matches ' + (custTierLabel(psTierOf()) || '')); return; }
-  _pstMoved = fromLvl || '';
-  await psTierOpen();
+  const kept = custTierPinCount();                        /* 핀 때문에 안 움직이는 줄 */
+  if(!rows.length){
+    showToast('\u2713 ' + (custTierLabel(lvl) || lvl) + ' \u2014 nothing to move'
+      + (kept ? (' \u00b7 ' + kept + ' kept (on purpose)') : ''));
+    return;
+  }
+
+  /* ⚠ 기본가를 먼저 - psSet 은 base_price 를 바꾸면 2XL~5XL 덮어쓰기를 지운다 */
+  rows.sort(function(a, b){ return (a.f === 'base_price' ? 0 : 1) - (b.f === 'base_price' ? 0 : 1); });
+  const undo = [];
+  let okN = 0, badN = 0;
+  showToast('\u231b Moving ' + rows.length + ' price' + (rows.length === 1 ? '' : 's') + ' to ' + (custTierLabel(lvl) || lvl) + '\u2026');
+  for(const x of rows){
+    try{ await psSet(x.st, x.f, x.nv); undo.push({ st: x.st, f: x.f, was: x.now }); okN++; }
+    catch(e){ badN++; }
+  }
+  _tierMoveUndo = okN ? { gk: _psGk, cust: _psCust, from: fromLvl || '', to: lvl, rows: undo } : null;
+  try{ renderPsSheet(); }catch(e){}
+  try{ psTierBadge(); }catch(e){}
+  custTierMoveBar(okN, kept, badN, lvl);
+}
+/* 핀이 막고 있는 줄이 몇 줄인가 - 등급값과 다른데 핀이 붙어 있는 줄 */
+function custTierPinCount(){
+  const lvl = psTierOf(); if(!lvl || !_tp) return 0;
+  const ps = _imsPS[_psGk] || { rows:{} };
+  const num = function(v){ return (v == null || v === '' || isNaN(parseFloat(v))) ? null : Math.round(parseFloat(v) * 100) / 100; };
+  let n = 0;
+  try{
+    psRows().forEach(function(x){
+      const t = (_tp[String(x.st)] || {})[lvl]; if(!t) return;
+      const fields = tpTierFieldsOf({ category: x.cat });
+      const cur = ps.rows[String(x.st)] || {};
+      fields.forEach(function(f){
+        const nv = num(t[f]); if(nv == null || nv <= 0) return;
+        const ov = num(cur[f]);
+        if(ov != null && ov === nv) return;
+        if(psTierOkHas(String(x.st), f, lvl, nv, ov)) n++;
+      });
+    });
+  }catch(e){ return 0; }
+  return n;
+}
+/* 끝난 뒤 띄우는 띄 - 숫자와 되돌리기 */
+function custTierMoveBar(okN, kept, badN, lvl){
+  const ex = document.getElementById('tiermove-bar'); if(ex) ex.remove();
+  const d = document.createElement('div');
+  d.id = 'tiermove-bar';
+  d.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#065f46;color:#fff;padding:11px 15px;'
+    + 'border-radius:9px;font-size:12.5px;font-weight:700;z-index:999999;box-shadow:0 6px 18px rgba(0,0,0,.3);'
+    + 'display:flex;align-items:center;gap:12px;max-width:520px;';
+  d.innerHTML = '<span>' + okN + ' price' + (okN === 1 ? '' : 's') + ' moved to <b>'
+      + esc(custTierLabel(lvl) || lvl) + '</b>'
+      + (kept ? ('<br><span style="font-weight:400;color:#a7f3d0;">' + kept + ' kept (on purpose)</span>') : '')
+      + (badN ? ('<br><span style="font-weight:400;color:#fecaca;">' + badN + ' failed</span>') : '')
+    + '</span>'
+    + '<button class="btn btn-sm" onclick="custTierMoveUndo()" style="background:#fff;color:#065f46;border-color:#fff;font-weight:800;white-space:nowrap;">\u21b6 Undo</button>'
+    + '<button class="btn btn-sm" onclick="document.getElementById(\'tiermove-bar\').remove()" style="background:transparent;color:#a7f3d0;border-color:#34d399;">\u2715</button>';
+  document.body.appendChild(d);
+  setTimeout(function(){ const z = document.getElementById('tiermove-bar'); if(z) z.remove(); }, 30000);
+}
+/* 방금 옮긴 것을 통째로 되돌린다 */
+async function custTierMoveUndo(){
+  const u = _tierMoveUndo;
+  if(!u || !u.rows.length){ showToast('\u26a0 Nothing to undo'); return; }
+  const bar = document.getElementById('tiermove-bar'); if(bar) bar.remove();
+  if(_psGk !== u.gk){
+    try{ window._psCustRaw = u.cust; _psCust = u.cust; _psGk = u.gk; await loadImsPricesFor(_psCust); }
+    catch(e){ showToast('\u26a0 Could not reopen ' + u.cust); return; }
+  }
+  const back = u.rows.slice().sort(function(a, b){ return (a.f === 'base_price' ? 0 : 1) - (b.f === 'base_price' ? 0 : 1); });
+  let n = 0;
+  showToast('\u231b Putting ' + back.length + ' price' + (back.length === 1 ? '' : 's') + ' back\u2026');
+  for(const x of back){
+    try{ await psSet(x.st, x.f, x.was == null ? '' : x.was); n++; }catch(e){}
+  }
+  _tierMoveUndo = null;
+  try{ renderPsSheet(); }catch(e){}
+  try{ psTierBadge(); }catch(e){}
+  showToast('\u21b6 ' + n + ' price' + (n === 1 ? '' : 's') + ' put back');
 }
 async function _cmSetDo(k, field, val){
   const cur = custStore[k] || {};
@@ -55925,7 +56006,11 @@ function psTierOkHasFor(gk, st, f, lvl, nv, ov){
     if(x == null || y == null) return false;
     return Math.round(Number(x) * 100) === Math.round(Number(y) * 100);
   };
-  return String(a.t) === String(lvl) && same(a.nv, nv) && same(a.ov, ov);
+  /* PINKEEP-1 - [stated] 2026-12-10 하윤: 「핀은 지키고 나머지만 바꿈」.
+     예전에는 「그때 등급」까지 같아야 인정해서, 등급을 바꾸면 핀이 전부 무효가 됐다.
+     이제 핀은 「이 거래처는 이 값」이라, 그 값이 그대로 있는 동안은 등급이 바뀜어도 살아있다.
+     ⚠ 값을 고치면(ov 가 안 맞으면) 핀은 저절로 풀린다 - 낡은 핀이 새 값을 지키지 않게. */
+  return same(a.ov, ov);
 }
 /* ⚠ 여럿이 같이 쓰는 jsonb 한 줄 - 쓸 때마다 다시 읽어 이 거래처 칸만 합친다 */
 async function psTierOkWrite(fn){
@@ -55972,11 +56057,12 @@ async function psTierOkDrop(st, f){
 }
 /* 인정해 둔 줄 목록 (지금 등급 것만) */
 function psTierOkList(){
-  const lvl = psTierOf(), mine = psTierOkMine(), out = [];
+  const mine = psTierOkMine(), out = [];
+  /* PINKEEP-1 - 등급을 가리지 않는다. 핀은 등급과 상관없는 약속이다. */
   Object.keys(mine).forEach(function(k){
-    const a = mine[k]; if(!a || String(a.t) !== String(lvl)) return;
+    const a = mine[k]; if(!a) return;
     const p = k.split('|');
-    out.push({ st: p[0], f: p[1], nv: a.nv, ov: a.ov, at: a.at, by: a.by });
+    out.push({ st: p[0], f: p[1], nv: a.nv, ov: a.ov, at: a.at, by: a.by, t: a.t });
   });
   out.sort(function(a, b){ return String(a.st).localeCompare(String(b.st), undefined, { numeric:true }); });
   return out;
@@ -56106,10 +56192,6 @@ function psTierSum(){
     + (mine ? (' \u00b7 <b style="color:#0f766e;">' + mine + ' price' + (mine === 1 ? '' : 's') + ' you typed yourself</b>') : '')
     + (!fill && !chg ? ' \u2014 nothing is checked' : '');
 }
-/* TIERMOVE-1 - [stated] 2026-12-09 하윤: 등급을 바꾸면 가격도 같이 옮겨야 한다.
-   다만 81줄을 소리 없이 덮어쓰지는 않는다 - 보여주고 한 번 받는다.
-   이 값이 차 있으면 체크를 전부 켜고 「왜 띄운지」를 머리에 적는다. */
-let _pstMoved = null;
 async function psTierOpen(){
   const lvl = psTierOf();
   if(!lvl){ alert('\u26A0 No price tier is set for ' + _psCust + '.\n\nSet it on the Customers screen (\uD83D\uDCB2 Price tier) first.'); return; }
@@ -56132,7 +56214,7 @@ async function psTierOpen(){
     const d = isNew ? null : Math.round((x.nv - x.now) * 100) / 100;
     const dCol = d == null ? '#94a3b8' : (d > 0 ? '#15803d' : '#b91c1c');
     return '<tr style="' + (isNew ? '' : 'background:#fffbeb;') + '">'
-      + '<td style="text-align:center;"><input type="checkbox" id="pst-' + i + '"' + ((isNew || _pstMoved) ? ' checked' : '')
+      + '<td style="text-align:center;"><input type="checkbox" id="pst-' + i + '"' + (isNew ? ' checked' : '')
         + ' onchange="psTierSum()" style="width:15px;height:15px;cursor:pointer;"></td>'
       + '<td style="font-family:Consolas,monospace;font-weight:800;">' + esc(x.st) + '</td>'
       + '<td class="tl" style="font-size:11.5px;color:#64748b;max-width:240px;">' + esc(x.desc || '') + '</td>'
@@ -56159,14 +56241,6 @@ async function psTierOpen(){
   div.innerHTML = '<div style="background:#fff;border-radius:12px;width:960px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">'
     + '<div style="background:#0f2a4a;color:#fff;padding:11px 16px;font-weight:800;">\uD83D\uDCCB Fill from '
       + esc(custTierLabel(lvl) || lvl) + ' \u2014 ' + esc(_psCust) + '</div>'
-    + (_pstMoved
-       ? ('<div style="padding:10px 16px;font-size:12.5px;color:#0f2a4a;border-bottom:1px solid #e2e8f0;background:#ecfdf5;">'
-          + 'You moved this customer from <b>' + esc(custTierLabel(_pstMoved) || _pstMoved) + '</b> to <b>'
-          + esc(custTierLabel(lvl) || lvl) + '</b>.<br>'
-          + '<b>' + rows.length + '</b> line' + (rows.length === 1 ? ' is' : 's are')
-          + ' ticked \u2014 press the green button and they all move to ' + esc(custTierLabel(lvl) || lvl) + '.'
-          + '<br><span style="color:#b45309;">Untick any line this customer should keep at its old price.</span></div>')
-       : '')
     + '<div style="padding:10px 16px;font-size:12px;color:#475569;border-bottom:1px solid #e2e8f0;">'
       + '<b>' + nNew + '</b> empty line' + (nNew === 1 ? ' is' : 's are') + ' ticked \u2014 those just get filled in.'
       + '<br><span style="color:#0f766e;">You can <b>type your own price</b> over the number in the <b>' + esc(custTierLabel(lvl) || lvl) + '</b> box \u2014 that line is then ticked for you.</span>'
@@ -56197,7 +56271,6 @@ async function psTierOpen(){
   document.body.appendChild(div);
   if(typeof initModalDrag === 'function') initModalDrag(div);
   psTierSum();
-  _pstMoved = null;     /* 한 번 그리고 내린다 - 다음에 그냥 열면 평소대로 */
 }
 /* 줄 하나를 인정한다 */
 async function psTierOkOne(i){
@@ -57114,7 +57187,9 @@ async function psTierWinMark(st, field, v, was){
   try{
     const lvl = psTierOf(); if(!lvl) return;
     const tv = (_tp && _tp[st] && _tp[st][lvl]) ? psTierNum(_tp[st][lvl][field]) : null;
-    if(tv != null && tv > 0 && v !== tv) await psTierOkAdd([{ st: st, f: field, nv: v, now: was }]);
+    /* ⚠ PINKEEP-1 - nv 는 **등급값**, now 는 **지킬 값**이다 (psTierApply 와 같은 모양).
+       예전엔 둘을 바꿔 적어서 핀이 엉뚱한 값을 지켰다. */
+    if(tv != null && tv > 0 && v !== tv) await psTierOkAdd([{ st: st, f: field, nv: tv, now: v }]);
     else await psTierOkDrop(st, field);
   }catch(e){}
 }
@@ -57250,10 +57325,17 @@ function psTierWindow(){
         ? ((cv > tv ? '+' : '−') + Math.abs(cv - tv).toFixed(2)) : '';
       /* TIERWIN-2 - 빈 칸이라도 늘 그려 둔다. 창에서 값을 바꾸면 paint() 가 여기를 채운다. */
       const d = '<i class="d' + (dTxt ? k : '') + '">' + dTxt + '</i>';
+      /* PINKEEP-1 - 핀이 박힌 칸은 등급을 바꿔도 안 움직인다. 미리 보여 준다. */
+      let pin = '';
+      try{
+        if(cv != null && cv > 0 && tv != null && tv > 0 && cv !== tv && psTierOkHas(x.st, f, mine, tv, cv)){
+          pin = '<i class="pin" title="Set on purpose — changing this customer\'s tier will NOT move this line. Clear it in 📋 Fill from tier.">📌</i>';
+        }
+      }catch(e){}
       return '<div class="in">' + (lbl ? '<i class="lb">' + esc2(lbl) + '</i>' : '')
         + '<input class="v' + k + '" data-st="' + esc2(x.st) + '" data-f="' + f + '" '
         + 'value="' + (cv != null && cv > 0 ? cv.toFixed(2) : '') + '" placeholder="—" inputmode="decimal">'
-        + d + '</div>';
+        + pin + d + '</div>';
     }).join('');
 
     const cells = cols.map(function(pr){
@@ -57318,6 +57400,7 @@ function psTierWindow(){
     + 'border:1px solid #cbd5e1;border-radius:5px;padding:2px 5px;background:#fff;color:#0f2a4a;}'
     + '.in input:focus{outline:2px solid #1d4ed8;border-color:#1d4ed8;}'
     + '.in input.lo{color:#15803d;} .in input.hi{color:#b91c1c;}'
+    + '.in .pin{font-style:normal;font-size:10px;cursor:help;}'
     + '.in .d{font-size:9px;font-style:normal;font-weight:800;width:40px;text-align:left;color:#94a3b8;}'
     + '.in .d.lo{color:#15803d;} .in .d.hi{color:#b91c1c;}'
     + 'tr.flash td{background-image:linear-gradient(rgba(34,197,94,.35),rgba(34,197,94,.35)) !important;}'
@@ -57330,7 +57413,7 @@ function psTierWindow(){
     + '<span class="spacer"></span><span id="cnt"></span>'
     + '<button id="un" disabled>↶ Undo</button>'
     + '<button id="rf">↻ Refresh</button></div>'
-    + '<div class="warn">Internal only — do not show this window to a customer. Type in the blue column, or click a tier number to use it. 📜 shows what they have actually paid.</div>'
+    + '<div class="warn">Internal only — do not show this window to a customer. Type in the blue column, or click a tier number to use it. 📜 shows what they have actually paid. 📌 stays put when you change their tier.</div>'
     + '<table><thead><tr><th style="text-align:left;">STYLE #</th><th style="text-align:left;">DESCRIPTION</th>'
     + '<th style="background:#1d4ed8;color:#fff;">THIS CUSTOMER</th>' + head + '</tr></thead><tbody>'
     + (body || '<tr><td colspan="8" style="padding:16px;color:#94a3b8;">No styles</td></tr>')
