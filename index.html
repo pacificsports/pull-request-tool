@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1484</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1485</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -55389,13 +55389,18 @@ async function custTierMoveAsk(name, fromLvl){
     if(!_tp) await tpLoad();
   }catch(e){ return; }
 
+  return await custTierMoveRun(fromLvl);
+}
+/* 가격표가 **이미 읽혀 있다**고 보고 옮긴다.
+   거래처 카드에서 등급을 바꿀 때도, 등급 창의 「Move all」 도 이걸 부른다. */
+async function custTierMoveRun(fromLvl){
   const lvl = psTierOf();
   let rows = []; try{ rows = psTierScan(); }catch(e){ rows = []; }
   const kept = custTierPinCount();                        /* 핀 때문에 안 움직이는 줄 */
   if(!rows.length){
     showToast('\u2713 ' + (custTierLabel(lvl) || lvl) + ' \u2014 nothing to move'
       + (kept ? (' \u00b7 ' + kept + ' kept (on purpose)') : ''));
-    return;
+    return { moved: 0, kept: kept, failed: 0 };
   }
 
   /* ⚠ 기본가를 먼저 - psSet 은 base_price 를 바꾸면 2XL~5XL 덮어쓰기를 지운다 */
@@ -55411,6 +55416,27 @@ async function custTierMoveAsk(name, fromLvl){
   try{ renderPsSheet(); }catch(e){}
   try{ psTierBadge(); }catch(e){}
   custTierMoveBar(okN, kept, badN, lvl);
+  return { moved: okN, kept: kept, failed: badN };
+}
+/* MOVEALL-1 - [stated] 2026-12-10 하윤: 이미 그 등급인 거래처도 한 번에 맞추고 싶다.
+   등급을 「바꿀 때」 말고, 등급 창에서 언제든 누를 수 있게 한다. */
+async function psTierWinMoveAll(){
+  if(typeof canSeeCost === 'function' && !canSeeCost()){ showToast('\u26a0 Owner / Accounting only'); return; }
+  const lvl = psTierOf();
+  if(!lvl){ showToast('\u26a0 No price tier is set for ' + _psCust); return; }
+  let rows = []; try{ rows = psTierScan(); }catch(e){ rows = []; }
+  const kept = custTierPinCount();
+  if(!rows.length){
+    showToast('\u2713 ' + (custTierLabel(lvl) || lvl) + ' \u2014 nothing to move'
+      + (kept ? (' \u00b7 ' + kept + ' kept (on purpose)') : ''));
+    return;
+  }
+  if(!confirm('Move ' + rows.length + ' price' + (rows.length === 1 ? '' : 's') + ' for ' + _psCust
+      + ' to ' + (custTierLabel(lvl) || lvl) + '?'
+      + (kept ? ('\n\n' + kept + ' line' + (kept === 1 ? '' : 's') + ' marked on purpose will NOT move.') : '')
+      + '\n\nYou can undo it right after.')) return;
+  await custTierMoveRun(lvl);
+  try{ psTierWindow(); }catch(e){}            /* 창을 새 값으로 다시 그린다 */
 }
 /* 핀이 막고 있는 줄이 몇 줄인가 - 등급값과 다른데 핀이 붙어 있는 줄 */
 function custTierPinCount(){
@@ -57411,8 +57437,11 @@ function psTierWindow(){
     + '<label><input type="checkbox" id="od"> only lines that differ (' + nDiff + ')</label>'
     + '<label><input type="checkbox" id="he" checked> hide styles with no tier price</label>'
     + '<span class="spacer"></span><span id="cnt"></span>'
+    + '<button id="mv" style="background:#065f46;color:#fff;" title="Put every line that differs onto this customer\'s tier. Lines marked \u2713 On purpose stay where they are.">\u21e9 Move all to '
+      + esc2(mineLbl || 'tier') + '</button>'
     + '<button id="un" disabled>↶ Undo</button>'
     + '<button id="rf">↻ Refresh</button></div>'
+    + (mineLbl ? '' : '<style>#mv{display:none;}</style>')
     + '<div class="warn">Internal only — do not show this window to a customer. Type in the blue column, or click a tier number to use it. 📜 shows what they have actually paid. 📌 stays put when you change their tier.</div>'
     + '<table><thead><tr><th style="text-align:left;">STYLE #</th><th style="text-align:left;">DESCRIPTION</th>'
     + '<th style="background:#1d4ed8;color:#fff;">THIS CUSTOMER</th>' + head + '</tr></thead><tbody>'
@@ -57508,6 +57537,13 @@ function psTierWinJs(){
 'document.getElementById("od").addEventListener("change", filt);',
 'document.getElementById("he").addEventListener("change", filt);',
 'document.getElementById("rf").addEventListener("click", function(){ var o=O(); if(o&&o.psTierWindow) o.psTierWindow(); });',
+/* MOVEALL-1 - 모두 옮기기. 묻는 것도 옮기는 것도 본 화면이 한다. */
+'var mv=document.getElementById("mv");',
+'if(mv) mv.addEventListener("click", function(){',
+'  var o=O(); if(!o||!o.psTierWinMoveAll){ alert("The price sheet window was closed - reopen it."); return; }',
+'  mv.disabled=true; mv.textContent="Working\\u2026";',
+'  o.psTierWinMoveAll();',
+'});',
 'document.getElementById("un").addEventListener("click", function(){',
 '  var o=O(); if(!o||!o.psTierWinUndo) return;',
 '  o.psTierWinUndo().then(function(r){',
