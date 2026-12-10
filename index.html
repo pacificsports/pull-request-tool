@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1482</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1483</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -53763,8 +53763,8 @@ function cmTierSelHtml(k, cs, extra, bare){
     ? 'border:0;background:transparent;box-shadow:none;outline:none;min-height:0;height:auto;padding:0 2px 0 0;'
     : ('border:1px solid ' + (cur ? col : '#cbd5e1') + ';background:' + (cur ? (col + '14') : '#fff') + ';'
        + 'padding:3px 7px;border-radius:7px;');
-  return '<select class="fi" title="Which price level this customer gets. Writing it down here does NOT change any price \u2014 use \uD83D\uDCB2 Prices for that."'
-    + ' onchange="cmSet(\'' + k + '\',\'priceTier\',this.value)"'
+  return '<select class="fi" title="Which price level this customer gets. Change it and this will offer to move every price on their sheet to the new tier \u2014 it shows you the list first."'
+    + ' onchange="cmSetTier(\'' + k + '\',this.value)"'
     + ' style="' + (extra || '') + 'font-size:11px;font-weight:800;cursor:pointer;' + skin
     + 'color:' + (cur ? col : '#64748b') + ';">'
     + opts + '</select>';
@@ -53807,7 +53807,8 @@ function cmTypeChips(name, cs, isCC){
     /* CONSENT-2 + CARDPILL-1 - 카드 저장과 동의를 한 묶음으로 보여 준다.
        카드가 안 저장돼도 동의는 남을 수 있어서, 그 경우는 경고 알약만 나간다. */
     + cardPillGroup(k, cs)
-    /* CUSTTIER-1 - 가격 등급. 고르기만 하고 가격은 안 건드린다 */
+    /* CUSTTIER-1 - 가격 등급.
+       TIERMOVE-1 (2026-12-09) - 바꾸면 그 거래처 가격도 같이 옮길지 보여주고 묻는다 */
     + ' ' + cmTierChipHtml(k, cs);
 }
 /* INHOUSE-1 - 🏦 Factored | 🏠 In-House 두 단추. 하나만 켜진다.
@@ -55356,6 +55357,39 @@ async function _cmSetQuietDo(k, field, val, el){
   showToast(ok ? '💾 Saved' : '\u26d4 NOT saved - the server refused it. Try again.');
 }
 async function cmSet(k, field, val){ return cmWriteQueue(k, function(){ return _cmSetDo(k, field, val); }); }
+/* TIERMOVE-1 - 등급을 바꾸면 그 거래처 가격표도 같이 옮길지 묻는다.
+   ⚠ 등급 적는 것과 가격 옮기는 따로 둔다 - 적는 것은 무조건 저장되고,
+   가격은 사람이 목록을 보고 예 할 때만 바뀐다. */
+async function cmSetTier(k, val){
+  const before = custTierOf(custStore[k] || {});
+  await cmSet(k, 'priceTier', val);
+  const after = String(val || '').trim().toLowerCase();
+  if(!after || after === before) return;                 /* 비우거나 그대로면 묻지 않는다 */
+  if(typeof canSeeCost === 'function' && !canSeeCost()) return;
+  let nm = k;
+  try{ nm = custNameOfKey(k) || k; }catch(e){}
+  try{ await custTierMoveAsk(nm, before); }catch(e){}
+}
+/* 가격표를 읽고, 바뀔 줄이 있으면 확인 창을 띄운다 */
+async function custTierMoveAsk(name, fromLvl){
+  const want = custKey(custGroupName(name));
+  const open = document.getElementById('modal-cprice');
+  if(open && _psGk !== want) open.remove();
+  window._psCustRaw = name;
+  _psCust = custGroupName(name); _psGk = want;
+  _psFilter = 'all'; _psQ = ''; _psTab = 'adult';
+  try{
+    await psOrdLoad();
+    await psTierOkLoad();
+    const ps = await loadImsPricesFor(_psCust);
+    if(!ps) return;                                      /* 가격표가 없으면 옮길 것도 없다 */
+    if(!_tp) await tpLoad();
+  }catch(e){ return; }
+  let rows = []; try{ rows = psTierScan(); }catch(e){ rows = []; }
+  if(!rows.length){ showToast('\u2713 Every price already matches ' + (custTierLabel(psTierOf()) || '')); return; }
+  _pstMoved = fromLvl || '';
+  await psTierOpen();
+}
 async function _cmSetDo(k, field, val){
   const cur = custStore[k] || {};
   if(field === 'creditLimit') cur.creditLimit = parseFloat(String(val).replace(/,/g,'')) || 0;
@@ -56072,6 +56106,10 @@ function psTierSum(){
     + (mine ? (' \u00b7 <b style="color:#0f766e;">' + mine + ' price' + (mine === 1 ? '' : 's') + ' you typed yourself</b>') : '')
     + (!fill && !chg ? ' \u2014 nothing is checked' : '');
 }
+/* TIERMOVE-1 - [stated] 2026-12-09 하윤: 등급을 바꾸면 가격도 같이 옮겨야 한다.
+   다만 81줄을 소리 없이 덮어쓰지는 않는다 - 보여주고 한 번 받는다.
+   이 값이 차 있으면 체크를 전부 켜고 「왜 띄운지」를 머리에 적는다. */
+let _pstMoved = null;
 async function psTierOpen(){
   const lvl = psTierOf();
   if(!lvl){ alert('\u26A0 No price tier is set for ' + _psCust + '.\n\nSet it on the Customers screen (\uD83D\uDCB2 Price tier) first.'); return; }
@@ -56094,7 +56132,7 @@ async function psTierOpen(){
     const d = isNew ? null : Math.round((x.nv - x.now) * 100) / 100;
     const dCol = d == null ? '#94a3b8' : (d > 0 ? '#15803d' : '#b91c1c');
     return '<tr style="' + (isNew ? '' : 'background:#fffbeb;') + '">'
-      + '<td style="text-align:center;"><input type="checkbox" id="pst-' + i + '"' + (isNew ? ' checked' : '')
+      + '<td style="text-align:center;"><input type="checkbox" id="pst-' + i + '"' + ((isNew || _pstMoved) ? ' checked' : '')
         + ' onchange="psTierSum()" style="width:15px;height:15px;cursor:pointer;"></td>'
       + '<td style="font-family:Consolas,monospace;font-weight:800;">' + esc(x.st) + '</td>'
       + '<td class="tl" style="font-size:11.5px;color:#64748b;max-width:240px;">' + esc(x.desc || '') + '</td>'
@@ -56121,6 +56159,14 @@ async function psTierOpen(){
   div.innerHTML = '<div style="background:#fff;border-radius:12px;width:960px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);">'
     + '<div style="background:#0f2a4a;color:#fff;padding:11px 16px;font-weight:800;">\uD83D\uDCCB Fill from '
       + esc(custTierLabel(lvl) || lvl) + ' \u2014 ' + esc(_psCust) + '</div>'
+    + (_pstMoved
+       ? ('<div style="padding:10px 16px;font-size:12.5px;color:#0f2a4a;border-bottom:1px solid #e2e8f0;background:#ecfdf5;">'
+          + 'You moved this customer from <b>' + esc(custTierLabel(_pstMoved) || _pstMoved) + '</b> to <b>'
+          + esc(custTierLabel(lvl) || lvl) + '</b>.<br>'
+          + '<b>' + rows.length + '</b> line' + (rows.length === 1 ? ' is' : 's are')
+          + ' ticked \u2014 press the green button and they all move to ' + esc(custTierLabel(lvl) || lvl) + '.'
+          + '<br><span style="color:#b45309;">Untick any line this customer should keep at its old price.</span></div>')
+       : '')
     + '<div style="padding:10px 16px;font-size:12px;color:#475569;border-bottom:1px solid #e2e8f0;">'
       + '<b>' + nNew + '</b> empty line' + (nNew === 1 ? ' is' : 's are') + ' ticked \u2014 those just get filled in.'
       + '<br><span style="color:#0f766e;">You can <b>type your own price</b> over the number in the <b>' + esc(custTierLabel(lvl) || lvl) + '</b> box \u2014 that line is then ticked for you.</span>'
@@ -56151,6 +56197,7 @@ async function psTierOpen(){
   document.body.appendChild(div);
   if(typeof initModalDrag === 'function') initModalDrag(div);
   psTierSum();
+  _pstMoved = null;     /* 한 번 그리고 내린다 - 다음에 그냥 열면 평소대로 */
 }
 /* 줄 하나를 인정한다 */
 async function psTierOkOne(i){
