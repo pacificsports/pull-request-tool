@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1488</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1489</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -57360,8 +57360,8 @@ function psTierWindow(){
   const esc2 = function(v){ return String(v==null?'':v).replace(/[&<>"]/g, function(c){
     return ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[c]; }); };
 
-  const paid = psPaidLowMap();            /* PAIDLESS-1 - 진짜 받은 값 중 제일 싸던 것 */
-  let body = '', nDiff = 0, nUp = 0, nPaid = 0;
+  const paid = psPaidLowMap();            /* ONERULE-1 - 진짜 받은 값 중 제일 싸던 것 */
+  let body = '', nDiff = 0, nPaid = 0;
   items.forEach(function(it){
     if(it.head){ body += '<tr class="sec"><td colspan="' + (3 + cols.length) + '">' + esc2(it.head) + '</td></tr>'; return; }
     if(it.gap){ body += '<tr class="gap"><td colspan="' + (3 + cols.length) + '"></td></tr>'; return; }
@@ -57370,11 +57370,13 @@ function psTierWindow(){
     const cur = (ps.rows || {})[x.st] || {};
     const tr  = (_tp && _tp[x.st]) ? _tp[x.st] : null;
     let rowDiff = false, hasAny = false;
-    /* UPWARN-1 - [stated] 2026-12-10 하윤: 「우리가 이미 준 값보다 등급값이 높을 수도 있으니
-       그걸 모르고 열어버리면 고객은 ‘어 가격 올랐네’ 한다」.
-       그래서 「옮기면 그 거래처가 더 내게 되는 줄」을 따로 짚는다. */
-    let rowUp = 0, rowUpAmt = 0;
-    let rowPaid = null;                   /* PAIDLESS-1 - 등급값보다 싸게 준 적이 있는 칸 */
+    /* ⭐ ONERULE-1 - [stated] 2026-12-11 하윤: 「너무 헷갈리게 가지 말자.
+       그냥 우리가 판매한 가격을 알잖아. 그럼 우리가 지금 정해놓은 가격이
+       그것보다 높은게 있으면 하이라이트」.
+       단 하나의 규칙이다: **지금 값 > 진짜 판 값** → 짚는다.
+       싼게 주게해서 오더를 끌어오는 게 목적인데 더 비싸게 받으면 안 된다.
+       ⚠ 등급값과 가격표를 맞대는 비교(예전 ▲)는 없앰다 - 두 가지를 동시에 보면 헷갈린다. */
+    let rowPaid = null;
 
     const ours = fields.map(function(f){
       const cv = psTierNum(cur[f]);
@@ -57391,11 +57393,13 @@ function psTierWindow(){
       /* TIERWIN-2 - 빈 칸이라도 늘 그려 둔다. 창에서 값을 바꾸면 paint() 가 여기를 채운다. */
       const d = '<i class="d' + (dTxt ? k : '') + '">' + dTxt + '</i>';
       /* PINKEEP-1 - 핀이 박힌 칸은 등급을 바꿔도 안 움직인다. 미리 보여 준다. */
-      if(cv != null && cv > 0 && tv != null && tv > 0 && tv > cv){ rowUp++; rowUpAmt += (tv - cv); }
-      /* PAIDLESS-1 - 지나간 오더에서 이 등급값보다 싼 값으로 나간 적이 있나 */
-      if(tv != null && tv > 0){
+      /* ONERULE-1 - 지금 정해둔 값이 **진짜 판 값**보다 높은가 */
+      if(cv != null && cv > 0){
         const pl = paid[x.st + '|' + f];
-        if(pl && pl.p < tv - 0.0001 && (!rowPaid || pl.p < rowPaid.p)) rowPaid = pl;
+        if(pl && cv > pl.p + 0.0001){
+          const over = cv - pl.p;
+          if(!rowPaid || over > rowPaid.over) rowPaid = { p: pl.p, at: pl.at, po: pl.po, n: pl.n, over: over };
+        }
       }
       let pin = '';
       try{
@@ -57422,21 +57426,17 @@ function psTierWindow(){
     }).join('');
 
     if(rowDiff) nDiff++;
-    if(rowUp) nUp++;
     if(rowPaid) nPaid++;
     body += '<tr data-st="' + esc2(x.st) + '"' + (rowDiff ? ' data-diff="1"' : '')
-          + (rowUp ? ' data-up="1"' : '')
           + (rowPaid ? ' data-paid="1"' : '')
           + (hasAny ? '' : ' data-empty="1"') + '>'
           + '<td class="st">' + esc2(x.st)
           + (rowPaid ? (' <i class="pd" data-st="' + esc2(x.st)
-              + '" title="They have actually paid $' + rowPaid.p.toFixed(2) + ' \u2014 below this tier.'
-              + ' Last on ' + esc2(rowPaid.at) + ' (PO ' + esc2(rowPaid.po) + ')'
+              + '" title="The price set here is $' + rowPaid.over.toFixed(2) + ' HIGHER than what '
+              + esc2(_psCust) + ' actually paid. We invoiced $' + rowPaid.p.toFixed(2)
+              + ' on ' + esc2(rowPaid.at) + ' (PO ' + esc2(rowPaid.po) + ')'
               + (rowPaid.n > 1 ? (', ' + rowPaid.n + ' order lines') : ', one order line')
-              + '. Press to open the full history.">\u25bc$' + rowPaid.p.toFixed(2) + '</i>') : '')
-          + (rowUp ? (' <i class="up" title="Moving this line onto their tier would RAISE what '
-              + esc2(_psCust) + ' pays by $' + rowUpAmt.toFixed(2)
-              + '. They have already been quoted the lower price.">' + '\u25b2' + '</i>') : '')
+              + '. Press to open the full history.">\u25b2 sold at $' + rowPaid.p.toFixed(2) + '</i>') : '')
           + ' <a href="javascript:void(0)" class="hst" tabindex="-1" data-st="' + esc2(x.st) + '"'
           + ' title="What this customer actually paid, and every change to this line">📜</a></td>'
           + '<td class="ds">' + esc2(x.desc) + '</td>'
@@ -57470,17 +57470,14 @@ function psTierWindow(){
     + 'td.ds{text-align:left;color:#64748b;font-size:11.5px;max-width:250px;white-space:normal;line-height:1.3;}'
     + 'td.ours{background:#eff6ff;border-left:2px solid #93c5fd;border-right:2px solid #94a3b8;}'
     + 'tbody tr:nth-child(odd) td{background-image:linear-gradient(rgba(15,42,74,.022),rgba(15,42,74,.022));}'
-    + 'tbody tr[data-up="1"] td{background-image:linear-gradient(rgba(245,158,11,.13),rgba(245,158,11,.13));}'
-    + 'tbody tr[data-up="1"] td:first-child{box-shadow:inset 4px 0 0 #f59e0b;}'
-    + 'tbody tr[data-paid="1"] td:first-child{box-shadow:inset 4px 0 0 #1d4ed8;}'
-    + 'tbody tr[data-paid="1"][data-up="1"] td:first-child{box-shadow:inset 4px 0 0 #1d4ed8, inset 8px 0 0 -4px #f59e0b;}'
+    + 'tbody tr[data-paid="1"] td{background-image:linear-gradient(rgba(245,158,11,.13),rgba(245,158,11,.13));}'
+    + 'tbody tr[data-paid="1"] td:first-child{box-shadow:inset 4px 0 0 #f59e0b;}'
     + 'tbody tr:hover td{background-image:linear-gradient(rgba(253,224,71,.3),rgba(253,224,71,.3));}'
     + 'tr.sec td{background:#0f2a4a !important;color:#93c5fd;font-weight:900;font-size:10.5px;letter-spacing:1px;padding:5px 12px;text-align:left;}'
     + 'tr.gap td{height:9px;padding:0;background:#f1f5f9 !important;border-top:2px solid #cbd5e1;border-bottom:2px solid #cbd5e1;}'
-    + 'td.st i.up{font-style:normal;font-size:12px;color:#b45309;cursor:help;}'
-    + 'td.st i.pd{font-style:normal;font-size:11px;font-weight:800;color:#1d4ed8;cursor:pointer;margin-left:4px;'
-    + 'border-bottom:1px dotted #93c5fd;}'
-    + 'td.st i.pd:hover{color:#0f2a4a;border-bottom-color:#0f2a4a;}'
+    + 'td.st i.pd{font-style:normal;font-size:10.5px;font-weight:800;color:#b45309;cursor:pointer;margin-left:5px;'
+    + 'white-space:nowrap;border-bottom:1px dotted #f59e0b;}'
+    + 'td.st i.pd:hover{color:#7c2d12;border-bottom-color:#7c2d12;}'
     + 'td.st a.hst{text-decoration:none;font-size:11px;opacity:.35;cursor:pointer;}'
     + 'td.st a.hst:hover{opacity:1;}'
     + '.n{font-family:Consolas,monospace;line-height:1.5;}'
@@ -57502,13 +57499,9 @@ function psTierWindow(){
     + (mineLbl ? ('<span class="tier">' + esc2(mineLbl) + '</span>') : '<span class="tier" style="background:#92400e;">no tier set</span>')
     + '<input type="search" id="q" placeholder="style / description">'
     + '<label><input type="checkbox" id="od"> only lines that differ (' + nDiff + ')</label>'
-    + (nUp
-       ? ('<label style="background:#7c2d12;border-radius:7px;padding:2px 9px;" title="Moving these onto the tier would RAISE what this customer pays. They have already been quoted the lower price.">'
-          + '<input type="checkbox" id="ou"> \u25b2 would go UP (' + nUp + ')</label>')
-       : '<span id="ou-none" style="display:none;"></span>')
     + (nPaid
-       ? ('<label style="background:#1e3a8a;border-radius:7px;padding:2px 9px;" title="This customer has actually been invoiced BELOW this tier on these lines. Open the history and decide what their price should be.">'
-          + '<input type="checkbox" id="op"> \u25bc paid less (' + nPaid + ')</label>')
+       ? ('<label style="background:#7c2d12;border-radius:7px;padding:2px 9px;" title="The price set here is HIGHER than what we actually invoiced this customer before. Open the history and bring it back down.">'
+          + '<input type="checkbox" id="op"> \u25b2 higher than we sold (' + nPaid + ')</label>')
        : '')
     + '<label><input type="checkbox" id="he" checked> hide styles with no tier price</label>'
     + '<span class="spacer"></span><span id="cnt"></span>'
@@ -57530,7 +57523,7 @@ function psTierWindow(){
           + (n.failed ? (' \u00b7 ' + n.failed + ' failed') : '')
           + '<button id="uz">\u21b6 Undo</button></div>';
       })()
-    + '<div class="warn">Internal only — never show this window to a customer. Type in the blue column, or press a tier number to use it. 📜 past orders · 📌 will not move · ▲ would go up · ▼ invoiced below this tier</div>'
+    + '<div class="warn">Internal only — never show this window to a customer. Type in the blue column, or press a tier number to use it. 📜 past orders · 📌 will not move · ▲ the price here is HIGHER than what we actually sold at</div>'
     + '<table><thead><tr><th style="text-align:left;">STYLE #</th><th style="text-align:left;">DESCRIPTION</th>'
     + '<th style="background:#1d4ed8;color:#fff;">THIS CUSTOMER</th>' + head + '</tr></thead><tbody>'
     + (body || '<tr><td colspan="8" style="padding:16px;color:#94a3b8;">No styles</td></tr>')
@@ -57600,16 +57593,14 @@ function psTierWinJs(){
 'function filt(){',
 '  var q=(document.getElementById("q").value||"").trim().toLowerCase();',
 '  var od=document.getElementById("od").checked, he=document.getElementById("he").checked;',
-'  var ouEl=document.getElementById("ou"), ou=!!(ouEl&&ouEl.checked);',
 '  var opEl=document.getElementById("op"), op=!!(opEl&&opEl.checked);',
 '  var rows=document.querySelectorAll("tbody tr"), shown=0;',
 '  for(var i=0;i<rows.length;i++){ var r=rows[i];',
-'    if(r.classList.contains("sec")||r.classList.contains("gap")){ r.style.display=(q||od||ou||op)?"none":""; continue; }',
+'    if(r.classList.contains("sec")||r.classList.contains("gap")){ r.style.display=(q||od||op)?"none":""; continue; }',
 '    var ok=true;',
 '    if(q){ var t=(r.children[0].textContent+" "+r.children[1].textContent).toLowerCase(); ok=t.indexOf(q)>=0; }',
 '    if(ok&&od) ok=(r.dataset.diff==="1");',
 '    if(ok&&he) ok=(r.dataset.empty!=="1");',
-'    if(ok&&ou) ok=(r.dataset.up==="1");',
 '    if(ok&&op) ok=(r.dataset.paid==="1");',
 '    r.style.display=ok?"":"none"; if(ok) shown++;',
 '  }',
@@ -57628,7 +57619,6 @@ function psTierWinJs(){
 'document.getElementById("q").addEventListener("input", filt);',
 'document.getElementById("od").addEventListener("change", filt);',
 'document.getElementById("he").addEventListener("change", filt);',
-'if(document.getElementById("ou")) document.getElementById("ou").addEventListener("change", filt);',
 'if(document.getElementById("op")) document.getElementById("op").addEventListener("change", filt);',
 'document.getElementById("rf").addEventListener("click", function(){ var o=O(); if(o&&o.psTierWindow) o.psTierWindow(); });',
 /* MOVEALL-1 - 모두 옮기기. 묻는 것도 옮기는 것도 본 화면이 한다. */
@@ -57636,10 +57626,10 @@ function psTierWinJs(){
 'if(mv) mv.addEventListener("click", function(){',
 '  var o=O(); if(!o||!o.psTierWinMoveAll){ alert("The price sheet window was closed - reopen it."); return; }',
 /* ⚠ MOVEFIX-1 - 묻는 것은 반드시 **이 창안**에서. 본 화면은 뒤에 깔려 안 보인다. */
-'  var nUp=document.querySelectorAll(\'tbody tr[data-up="1"]\').length;',
+'  var nUp=document.querySelectorAll(\'tbody tr[data-paid="1"]\').length;',
 /* UPWARN-1 - 올라가는 줄이 있으면 그걸 **제일 먼저** 말한다 */
-'  if(!window.confirm((nUp ? ("\\u26a0 " + nUp + " line" + (nUp===1?"":"s") + " would RAISE what this customer pays.\\n"',
-'        + "They have already been quoted the lower price.\\n\\n") : "")',
+'  if(!window.confirm((nUp ? ("\\u26a0 " + nUp + " line" + (nUp===1?"":"s") + " are already priced ABOVE what we really sold at.\\n"',
+'        + "Check those with \\u25b2 first - moving them does not bring the price back down.\\n\\n") : "")',
 '      + "Move every line that differs onto " + (mv.dataset.lvl||"this tier") + "?\\n\\n"',
 '      + "Lines marked on purpose stay where they are.\\n"',
 '      + "You can undo it right after.")) return;',
