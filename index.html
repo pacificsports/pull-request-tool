@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1490</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1491</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -14003,6 +14003,16 @@ function custCardEmail(cust, field){
 function custPlEmailFor(cust){
   if(!cust) return '';
   return custCardEmail(cust, 'plEmail') || custEmailFor(cust);
+}
+/* SALESEM-1 (2026-12-14) - 주문하는 사람과 돈 내는 사람은 다른 경우가 많다.
+   [stated] 하윤: "커스터머 탭안에 sales 이멜 넣는데도 하나 만들어 놓을까?"
+   어디에 쓰나: 오더 확인 · 발송 알림 · 웹 계정 초대.
+   ⚠ 비어 있으면 인보이스 주소로 떨어진다 - 지금 돌아가는 것이 하나도 안 깨진다.
+   ⚠ 2026-12-14 에 거래처 30고의 Email 칸을 **인보이스가 나가던 주소**로 채웠다.
+     그것들은 경리/AP 주소일 수 있어서 주문하는 사람과 다를 수 있다 - 이 칸이 그걸 가른다. */
+function custSalesEmailFor(cust){
+  if(!cust) return '';
+  return custCardEmail(cust, 'salesEmail') || custEmailFor(cust);
 }
 function custEmailFor(cust){
   if(!cust) return '';
@@ -53707,6 +53717,10 @@ function cmAddrRow(name, em){
       + emRow('📧 INVOICE', 'email', em,
               'who gets the invoice - commas for several',
               'Where the invoice email goes. Use commas for more than one.')
+      /* SALESEM-1 */
+      + emRow('🛒 SALES', 'salesEmail', (cs&&cs.salesEmail)||'',
+              'who places the orders - blank uses the invoice address',
+              'Where order confirmations, shipped notices and the website login invite go. Leave it blank and the invoice address is used.')
       + emRow('📦 PACKING LIST', 'plEmail', cmPlEmailOf(name),
               'same as the invoice address',
               'Where the packing list email goes. Leave it blank and the invoice address is used.')
@@ -54580,7 +54594,9 @@ function custWebChip(cs){
 let _cwCust = '', _cwKey = '', _cwCid = '', _cwBusy = false, _cwT = null;
 /* CUSTWEB-2 - 카드에 적힌 주소를 **낱개로** 가른다. custEmailClean 은 콤마로 이어 붙여 준다. */
 function cwEmailList(cs){
-  return String((typeof custEmailClean === 'function' ? custEmailClean((cs && cs.email) || '') : ((cs && cs.email) || '')) || '')
+  /* SALESEM-1 - 초대는 **주문하는 사람**에게 가야 한다. 영업 칸이 비었을 때만 인보이스 주소로 떨어진다. */
+  const _src = (cs && String(cs.salesEmail||'').trim()) ? cs.salesEmail : (cs && cs.email);
+  return String((typeof custEmailClean === 'function' ? custEmailClean(_src || '') : (_src || '')) || '')
     .split(/[,;]/).map(function(x){ return x.trim(); })
     .filter(function(x){ return x && x.indexOf('@') > 0; });
 }
@@ -54822,7 +54838,7 @@ function renderCustomers(){
   }
   el.innerHTML = `<div id="cust-topscroll" style="overflow-x:auto;overflow-y:hidden;height:14px;margin-bottom:2px;"><div style="height:1px;"></div></div>
   <div id="cust-xwrap" style="overflow-x:auto;"><table class="etbl">
-    <thead><tr><th class="tl" style="position:sticky;left:0;z-index:6;background:var(--header);">Customer</th><th class="tl">Address</th><th class="tl">Ship To</th><th>Orders</th><th>Total Sales</th><th>Outstanding</th><th>Open Orders</th><th>Credit Limit</th><th title="Coface rating - 10 is the safest, 1 is the riskiest">Rating</th><th>Available</th><th>Terms</th><th>📧 Invoice Email</th><th>📦 PL Email</th><th></th></tr></thead>
+    <thead><tr><th class="tl" style="position:sticky;left:0;z-index:6;background:var(--header);">Customer</th><th class="tl">Address</th><th class="tl">Ship To</th><th>Orders</th><th>Total Sales</th><th>Outstanding</th><th>Open Orders</th><th>Credit Limit</th><th title="Coface rating - 10 is the safest, 1 is the riskiest">Rating</th><th>Available</th><th>Terms</th><th>📧 Invoice Email</th><th title="Who places the orders. Order confirmations, shipped notices and the website login invite go here. Blank uses the invoice address.">🛒 Sales Email</th><th>📦 PL Email</th><th></th></tr></thead>
     <tbody>${list.map((m,i)=>{
       const k = custKey(m.name);
       const cs = custStore[k] || {};
@@ -54860,6 +54876,7 @@ function renderCustomers(){
         <td style="font-weight:800;font-family:Consolas,monospace;color:${room===null?'#9ca3af':(room<0?'#b91c1c':'#166534')};">${room===null?'—':(room<0?'−':'')+'$'+Math.abs(room).toLocaleString(undefined,{maximumFractionDigits:0})}</td>
         <td>${termSelectHtml(esc(k), tt, 'width:118px;font-size:11.5px;')}</td>
         <td><input class="fi" value="${esc(em)}" placeholder="email" title="${esc(em)}" onchange="cmSet('${esc(k)}','email',this.value)" style="width:180px;font-size:11px;"></td>
+        <td><input class="fi" value="${esc(custEmailClean(cs.salesEmail||''))}" placeholder="same as invoice" title="Who places the orders. Order confirmations, shipped notices and the website login invite go here. Leave it blank and the invoice address is used." onchange="cmSet('${esc(k)}','salesEmail',this.value)" style="width:180px;font-size:11px;"></td>
         <td><input class="fi" value="${esc(custEmailClean(cs.plEmail||''))}" placeholder="same as invoice" title="Where the packing list email goes. Leave it blank and the invoice address is used." onchange="cmSet('${esc(k)}','plEmail',this.value)" style="width:180px;font-size:11px;"></td>
         <td style="white-space:nowrap;"><button class="btn btn-sm" onclick="openCustPrices('${esc(m.name)}')" title="Last selling prices by item for this customer">💲 Prices</button>
           <!-- CUSTWEB-1 - Detail 카드와 **같은** 단추 -->
@@ -54873,7 +54890,7 @@ function renderCustomers(){
           <button class="btn btn-sm" style="border:none;padding:0 5px;margin-left:2px;" onclick="openCustLink('${esc(m.name)}')" title="Link/unlink as another brand of the same company">🔗</button>
           <button class="btn btn-sm" style="border:none;padding:0 5px;margin-left:2px;" onclick="cmDelete('${esc(m.name)}')" title="Delete this customer">🗑</button></td>
       </tr>`;
-    }).join('') || '<tr><td colspan="14" class="muted" style="padding:14px;">No customers yet</td></tr>'}</tbody>
+    }).join('') || '<tr><td colspan="15" class="muted" style="padding:14px;">No customers yet</td></tr>'}</tbody>
   </table></div>
   <div id="cust-ar-panel" style="margin-top:12px;">${cmOpenAR ? `<div style="border:1.5px solid #cbd5e1;border-radius:10px;background:#f8fafc;box-shadow:0 2px 8px rgba(15,42,74,.08);">
     <div style="display:flex;align-items:center;padding:8px 14px;background:#0f2a4a;border-radius:9px 9px 0 0;">
@@ -55349,7 +55366,7 @@ async function _cmSetQuietDo(k, field, val, el){
     }
   }catch(e){}
   /* CUSTTERM-v1 - 거래처 메일 칸에는 우리 식구 주소를 넣지 않는다 */
-  cur[field] = (field === 'email' || field === 'plEmail') ? custEmailClean(val) : String(val||'').trim();   /* CUSTPLEM-1 */
+  cur[field] = (field === 'email' || field === 'plEmail' || field === 'salesEmail') ? custEmailClean(val) : String(val||'').trim();   /* CUSTPLEM-1 · SALESEM-1 */
   let ok = false;
   try{ ok = await saveCustomer(k, cur); }catch(e){ ok = false; }
   if(ok && el){ try{ el.value = cur[field]; el.style.background = '#ecfdf5';
@@ -55526,6 +55543,7 @@ async function _cmSetDo(k, field, val){
   else if(field === 'factored') cur.factored = !!val;   /* INVDOC-v1 */
   else if(field === 'email') cur.email = custEmailClean(val);   /* CUSTTERM-v1 */
   else if(field === 'plEmail') cur.plEmail = custEmailClean(val);   /* CUSTPLEM-1 */
+  else if(field === 'salesEmail') cur.salesEmail = custEmailClean(val);   /* SALESEM-1 */
   else cur[field] = String(val||'').trim();
   /* CUSTTERM-v1 - 진짜로 써졌는지 보고 말한다 (예전에는 무조건 Saved 라고 했다) */
   let ok = false;
