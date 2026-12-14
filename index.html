@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1493</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1494</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -54799,19 +54799,38 @@ function wbTarget(cs){
   try{ return cwEmailList(cs); }catch(e){ return []; }
 }
 /* 한 줄의 상태를 정한다. 보낼 주소도 같이 돌려준다 (이미 있는 것은 뺀다) */
+/* WBGROUP-1 (2026-12-14) - 묶음 자식은 모회사 가격표를 쓴다.
+   [stated] 하윤: "concept 360/design ink는 lone rock인데"
+   그 둘은 제 imsId 도 등급도 없지만 Lone Rock 의 것을 그대로 받는다
+   (psTierOf 가 이미 그렇게 도는데 여기만 원시 칸을 봐서 "못 보낸다"로 나왔다).
+   제 주소가 있으면 모회사 가격표로 보내고, 없으면 "모회사에 붙어 있다"고만 적는다. */
 function wbRowFor(k, cs){
   const name = (cs && cs.name) || k;
-  const ims  = cs && cs.imsId ? String(cs.imsId) : '';
-  const tier = String((cs && cs.priceTier) || '').trim();
+  let grp = name;
+  try{ grp = (typeof custGroupName === 'function' ? custGroupName(name) : name) || name; }catch(e){ grp = name; }
+  const isChild = String(grp) !== String(name);
+  let par = null;
+  if(isChild){ try{ par = custStore[custKey(grp)] || null; }catch(e){ par = null; } }
+  const src  = par || cs;                                   /* 등급·가격표는 모회사 것을 쓴다 */
+  const ims  = (cs && cs.imsId) ? String(cs.imsId) : ((src && src.imsId) ? String(src.imsId) : '');
+  const tier = String(((cs && cs.priceTier) || (src && src.priceTier) || '')).trim();
   const want = wbTarget(cs);
   const have = (_webLogins && ims && _webLogins[ims]) ? _webLogins[ims].map(function(x){ return String(x||'').toLowerCase(); }) : [];
   const todo = want.filter(function(e){ return have.indexOf(String(e).toLowerCase()) < 0; });
   let st = 'ready', why = '';
-  if(!ims){ st = 'blocked'; why = 'not linked to a price sheet'; }
+  /* WBSKIP-1 - [stated] 하윤: "faith bible church는 이멜 보내면 안돼"
+     거래처 카드에 깃발을 꼽아 둔다. 그러면 나중에 가격표를 이어도 안 나간다. */
+  if(cs && cs.noWeb){ st = 'skip'; why = 'do not invite'; }
+  else if(!ims){ st = 'blocked'; why = 'not linked to a price sheet'; }
   else if(!tier){ st = 'blocked'; why = 'no price tier'; }
-  else if(!want.length){ st = 'blocked'; why = 'no email on the customer card'; }
+  else if(!want.length){
+    /* 자식인데 제 주소가 없으면 문제가 아니다 - 모회사 줄이 대신 덮는다 */
+    st = isChild ? 'child' : 'blocked';
+    why = isChild ? ('part of ' + grp) : 'no email on the customer card';
+  }
   else if(!todo.length){ st = 'done'; why = have.length + ' already'; }
-  return { k:k, name:name, ims:ims, tier:tier, want:want, have:have, todo:todo, st:st, why:why };
+  return { k:k, name:name, ims:ims, tier:tier, want:want, have:have, todo:todo, st:st, why:why,
+           group: isChild ? String(grp) : '' };
 }
 async function webBulkScan(){
   try{ await custWebLoadLogins(true); }catch(e){}
@@ -54831,8 +54850,9 @@ async function webBulkScan(){
 }
 function wbCounts(){
   const r = _wbRows || [];
-  const n = { ready:0, done:0, blocked:0, mails:0 };
+  const n = { ready:0, done:0, blocked:0, child:0, skip:0, mails:0 };
   r.forEach(function(x){
+    if(n[x.st] == null) n[x.st] = 0;
     n[x.st]++;
     if(x.st === 'ready') n.mails += x.todo.length;
   });
@@ -54841,7 +54861,10 @@ function wbCounts(){
 function wbPillHtml(st, why){
   const m = { ready:['will send','#0e7490','#ecfeff'],
               done:['has a login','#15803d','#dcfce7'],
-              blocked:[why || 'cannot send','#b45309','#fffbeb'] }[st];
+              child:[why || 'same company','#475569','#f1f5f9'],
+              skip:['do not invite','#475569','#f1f5f9'],
+              blocked:[why || 'cannot send','#b45309','#fffbeb'] }[st]
+         || [why || st, '#b45309', '#fffbeb'];
   return '<span style="font-size:10px;font-weight:800;color:' + m[1] + ';background:' + m[2]
     + ';border:1px solid ' + m[1] + '33;padding:1px 7px;border-radius:10px;white-space:nowrap;">' + esc(m[0]) + '</span>';
 }
@@ -54862,7 +54885,13 @@ function webBulkHtml(){
       +   (r.todo.length ? r.todo.map(function(e){ return esc(e); }).join('<br>')
                          : (r.want.length ? ('<span style="color:#94a3b8;">' + r.want.map(function(e){ return esc(e); }).join('<br>') + '</span>') : '<span style="color:#cbd5e1;">—</span>'))
       + '</td>'
-      + '<td style="' + td + 'text-align:center;">' + wbPillHtml(r.st, r.why) + '</td>'
+      + '<td style="' + td + 'text-align:center;">' + wbPillHtml(r.st, r.why)
+      /* WBSKIP-1 - 한 번 눌러 두면 다시는 안 나간다 (거래처 카드에 적힌다) */
+      +   '<div style="margin-top:3px;"><button class="btn btn-sm" style="font-size:9.5px;padding:0 6px;'
+      +     (r.st === 'skip' ? 'color:#0e7490;' : 'color:#94a3b8;') + '" onclick="webBulkSkip(' + i + ',' + (r.st === 'skip' ? 'false' : 'true') + ')" title="'
+      +     (r.st === 'skip' ? 'Allow this customer to get a website login again' : 'Never invite this customer - it stays off even if you link them later')
+      +     '">' + (r.st === 'skip' ? '↺ allow' : '✕ never') + '</button></div>'
+      + '</td>'
       + '<td style="' + td + 'text-align:left;min-width:150px;" id="wb-res-' + i + '"></td>'
       + '</tr>';
   }).join('');
@@ -54872,7 +54901,9 @@ function webBulkHtml(){
     +   '<button class="btn btn-sm" onclick="webBulkAll(true)">Tick all</button>'
     +   '<button class="btn btn-sm" onclick="webBulkAll(false)">Tick none</button>'
     +   '<span id="wb-sum" style="font-size:11.5px;color:#475569;margin-left:auto;">'
-    +     n.ready + ' to send · ' + n.done + ' already have one · ' + n.blocked + ' cannot</span>'
+    +     n.ready + ' to send · ' + n.done + ' already have one · ' + n.blocked + ' need fixing'
+    +     (n.child ? (' · ' + n.child + ' covered by their group') : '')
+    +     (n.skip ? (' · ' + n.skip + ' set to never') : '') + '</span>'
     + '</div>'
     + '<div id="wb-note" style="font-size:11.5px;font-weight:700;padding:0 16px;"></div>'
     + '<div style="max-height:62vh;overflow-y:auto;">'
@@ -54904,6 +54935,13 @@ function webBulkTick(){
   picked.forEach(function(c){ const r = (_wbRows||[])[Number(c.dataset.i)]; if(r) mails += r.todo.length; });
   const b = document.getElementById('wb-go');
   if(b) b.textContent = '📧 Send ' + mails + ' invite' + (mails === 1 ? '' : 's');
+}
+/* WBSKIP-1 - 거래처 카드에 깃발을 적고 화면을 다시 그린다 */
+async function webBulkSkip(i, on){
+  const r = (_wbRows||[])[i]; if(!r) return;
+  try{ await cmSet(r.k, 'noWeb', !!on); }catch(e){ wbNote('Could not save it.', '#b91c1c'); return; }
+  try{ await webBulkScan(); }catch(e){}
+  const box = document.getElementById('wb-wrap'); if(box) box.innerHTML = webBulkHtml();
 }
 function wbNote(t, colour){
   const el = document.getElementById('wb-note'); if(!el) return;
@@ -55774,6 +55812,7 @@ async function _cmSetDo(k, field, val){
     if(cur.webCust) cur.factored = false;
   }
   else if(field === 'payCard') cur.payCard = !!val;    /* PAYCARD-v1 - 참/거짓으로 못 박는다 */
+  else if(field === 'noWeb') cur.noWeb = !!val;        /* WBSKIP-1 - 웹 로그인을 절대 안 준다 */
   /* CREDIT-1 - Coface rating. 1~10 만 저장한다. 그 밖이면 0 (= 안 적은 것) */
   else if(field === 'crRating'){
     const _raw = String(val == null ? '' : val).trim();
