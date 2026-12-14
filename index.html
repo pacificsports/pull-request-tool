@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1491</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1492</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -54600,15 +54600,45 @@ function cwEmailList(cs){
     .split(/[,;]/).map(function(x){ return x.trim(); })
     .filter(function(x){ return x && x.indexOf('@') > 0; });
 }
+/* CWMULTI-1 (2026-12-14) - 한 거래처에 사람이 여럿일 때가 많다.
+   [stated] 하윤: "어떤 거래처들은 여러명이 access를 해야하잔아"
+   주소를 콤마로 줄줄이 치면 한꺼번에 초대한다. 계정은 사람마다 따로 생기고,
+   전부 **같은 가격표**를 본다 (customer_applications 가 한 customer_id 를 가리킨다). */
+function cwParse(v){
+  const seen = {};
+  return String(v||'').split(/[,;\s]+/).map(function(x){ return x.trim().toLowerCase(); })
+    .filter(function(x){
+      if(!x || x.indexOf('@') < 1) return false;
+      if(seen[x]) return false;                 /* 같은 주소를 두 번 안 보낸다 */
+      seen[x] = 1; return true;
+    });
+}
+/* 고르면 바꾸는 게 아니라 **더한다** - 여러 명을 골라 담을 수 있게 */
 function cwPick(em){
   const el = document.getElementById('cw-email'); if(!el) return;
-  el.value = em; cwMsg(''); custWebCheck(em);
+  const have = cwParse(el.value);
+  if(have.indexOf(String(em).toLowerCase()) < 0) have.push(em);
+  el.value = have.join(', ');
+  cwMsg('');
+  cwEmailTyped();
 }
 /* 칸을 고치면 잠깐 뒤에 상태를 다시 본다 (이미 로그인이 있는지) */
 function cwEmailTyped(){
   cwMsg('');
+  const li = cwParse((document.getElementById('cw-email')||{}).value || '');
+  const b = document.getElementById('cw-send');
+  if(b) b.textContent = '\u{1F4E7} ' + (li.length > 1 ? ('Send ' + li.length + ' invites') : 'Send login invite');
+  const have = document.getElementById('cw-have');
+  /* CWMULTI-1 - 여러 명이면 한 명씩 조회하지 않는다 (느리고 글자만 어지러워진다).
+     진짜 판정은 보내기를 누를 때 주소마다 따로 알려 준다. */
+  if(li.length > 1){
+    if(have) have.innerHTML = '<span style="color:#475569;">' + li.length
+      + ' people. Each one gets their own login, all on <b>this customer\u0027s</b> price sheet.</span>';
+    return;
+  }
   if(_cwT) clearTimeout(_cwT);
   _cwT = setTimeout(function(){
+
     const v = ((document.getElementById('cw-email')||{}).value || '').trim();
     const h = document.getElementById('cw-have');
     if(h) h.textContent = '';
@@ -54633,14 +54663,14 @@ async function openCustWebLogin(cust){
       + '<div id="cw-link" style="font-size:12px;color:#475569;padding-bottom:9px;border-bottom:1px solid #e2e8f0;">Checking the price sheet link…</div>'
       + '<div id="cw-have" style="font-size:12px;padding:9px 0 0;"></div>'
       /* CUSTWEB-2 - 카드에 여러 주소가 적혀 있으면 **첫 것만** 넣고 나머지는 눌러 바꾼다 */
-      + '<div class="ff" style="margin-top:10px;"><label>Their email</label>'
-        + '<input class="fi" id="cw-email" placeholder="buyer@theircompany.com" oninput="cwEmailTyped()" value="'
+      + '<div class="ff" style="margin-top:10px;"><label>Their email <span style="font-weight:600;color:#64748b;">— several? separate them with commas</span></label>'
+        + '<input class="fi" id="cw-email" placeholder="buyer@theircompany.com, buyer2@theircompany.com" oninput="cwEmailTyped()" value="'
         + esc((cwEmailList(cs)[0]) || '') + '"></div>'
       + (function(){
           const li = cwEmailList(cs);
           if(li.length < 2) return '';
           return '<div id="cw-pick" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">'
-            + '<span style="font-size:11px;color:#64748b;">on file:</span>'
+            + '<span style="font-size:11px;color:#64748b;" title="Click to add it to the box above">on file — click to add:</span>'
             + li.map(function(e2){
                 return '<button class="btn btn-sm" style="font-size:11px;padding:2px 7px;" onclick="cwPick(\''
                   + esc(e2).replace(/'/g, "\\'") + '\')">' + esc(e2) + '</button>';
@@ -54648,8 +54678,9 @@ async function openCustWebLogin(cust){
             + '</div>';
         })()
       + '<div style="font-size:11.5px;color:#64748b;line-height:1.55;margin-top:9px;">'
-        + 'They get an email asking them to set their own password. We never set it.<br>'
-        + 'After that they log in at the website and see <b>their own contract prices</b>.'
+        + 'Each one gets an email asking them to set their own password. We never set it.<br>'
+        + 'After that they log in at the website and see <b>this customer\u0027s contract prices</b>.<br>'
+        + '<span style="color:#b45309;">The mail server takes about 30 an hour — send big batches in several goes.</span>'
       + '</div>'
       + '<div id="cw-msg" style="font-size:12px;font-weight:700;margin-top:10px;min-height:17px;"></div>'
     + '</div>'
@@ -54697,37 +54728,62 @@ async function custWebCheck(email){
 }
 async function custWebSend(){
   if(_cwBusy) return;
-  const em = ((document.getElementById('cw-email')||{}).value || '').trim();
-  if(!em || em.indexOf('@') < 0){ cwMsg('Enter their email address first.', 'err'); return; }
+  /* CWMULTI-1 - 주소 여러 개를 받는다. 한 명씩 보내고 결과를 줄줄이 적는다. */
+  const list = cwParse((document.getElementById('cw-email')||{}).value || '');
+  if(!list.length){ cwMsg('Enter their email address first.', 'err'); return; }
   if(!_cwCid){ cwMsg('Link this customer to a price sheet first.', 'err'); return; }
   const btn = document.getElementById('cw-send');
   _cwBusy = true; if(btn){ btn.disabled = true; btn.textContent = 'Sending\u2026'; }
-  cwMsg('Sending\u2026');
-  try{
-    await ensureToken();
-    const r = await fetch(STAFF_ADMIN_URL + '/customer/invite', { method:'POST',
-      headers:{ 'Content-Type':'application/json', Authorization:'Bearer ' + SESS.token },
-      body: JSON.stringify({ email: em, customer_id: _cwCid, company_name: _cwCust,
-        redirect_to: 'https://pacific-sports-shop.pages.dev/reset-password.html' }) });
-    let j = null; try{ j = await r.json(); }catch(e){ j = null; }
-    if(!r.ok || !j || !j.ok){
-      cwMsg((j && j.error) ? j.error : ('Could not do it (error ' + r.status + ').'), 'err');
-      return;
+  const box = document.getElementById('cw-msg');
+  const line = function(em, txt, colour){
+    if(!box) return;
+    box.innerHTML += '<div style="font-weight:700;color:' + colour + ';margin-top:3px;">'
+      + esc(em) + ' \u2014 ' + esc(txt) + '</div>';
+  };
+  if(box) box.innerHTML = '';
+  let okN = 0, badN = 0, capped = false;
+  for(let n = 0; n < list.length; n++){
+    const em = list[n];
+    if(btn) btn.textContent = 'Sending ' + (n+1) + '/' + list.length + '\u2026';
+    try{
+      await ensureToken();
+      const r = await fetch(STAFF_ADMIN_URL + '/customer/invite', { method:'POST',
+        headers:{ 'Content-Type':'application/json', Authorization:'Bearer ' + SESS.token },
+        body: JSON.stringify({ email: em, customer_id: _cwCid, company_name: _cwCust,
+          redirect_to: 'https://pacific-sports-shop.pages.dev/reset-password.html' }) });
+      let j = null; try{ j = await r.json(); }catch(e){ j = null; }
+      if(!r.ok || !j || !j.ok){
+        const why = (j && j.error) ? String(j.error) : ('error ' + r.status);
+        /* 메일 한도에 걸리면 나머지는 쉬었다가 다시 보내야 한다 */
+        if(/rate|too many|limit/i.test(why)) capped = true;
+        line(em, why, '#b91c1c'); badN++;
+      }else if(j.mailed){
+        line(em, 'invite sent', '#15803d'); okN++;
+      }else{
+        line(em, 'access is set, but the email did not go out'
+                 + (j.mail_error ? (' (' + j.mail_error + ')') : '')
+                 + ' \u2014 they can use Forgot password instead', '#b45309');
+        okN++;
+      }
+    }catch(e){
+      line(em, 'could not reach the server', '#b91c1c'); badN++;
     }
-    if(j.mailed) cwMsg('\u2713 Done. ' + em + ' can now set a password from the email we just sent.', 'ok');
-    else cwMsg('\u2713 Access is set, but the email did not go out'
-      + (j.mail_error ? (' (' + j.mail_error + ')') : '')
-      + '. They can use Forgot password on the website instead.', 'err');
-    showToast('\u{1F310} ' + _cwCust + ' — website login set');
-    await custWebLoadLogins(true);
-    custWebCheck(em);
-  }catch(e){
-    cwMsg('Could not reach the server. Check the connection and try again.', 'err');
-  }finally{
-    _cwBusy = false;
-    const b = document.getElementById('cw-send');
-    if(b){ b.disabled = false; b.textContent = '\u{1F4E7} Send login invite'; }
   }
+  if(box){
+    box.innerHTML = '<div style="font-weight:800;color:' + (badN ? '#b45309' : '#15803d') + ';">'
+      + okN + ' of ' + list.length + ' done' + (badN ? (' \u00b7 ' + badN + ' failed') : '') + '</div>'
+      + box.innerHTML;
+    if(capped) box.innerHTML += '<div style="font-weight:700;color:#b45309;margin-top:5px;">'
+      + 'The mail server only takes about 30 a hour. Wait an hour and send the rest.</div>';
+  }
+  if(okN) showToast('\u{1F310} ' + _cwCust + ' \u2014 ' + okN + ' website login' + (okN > 1 ? 's' : '') + ' set');
+  await custWebLoadLogins(true);
+  _cwBusy = false;
+  const b2 = document.getElementById('cw-send');
+  if(b2){ b2.disabled = false; b2.textContent = '\u{1F4E7} Send login invite'; }
+  const el = document.getElementById('cw-email');
+  if(el && !badN) el.value = '';
+  try{ cwEmailTyped(); }catch(e){}
 }
 function custImsScan(){
   const out = { linked:0, linkable:[], prOnly:0, imsOnly:[] };
