@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1492</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1493</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -600,6 +600,8 @@ try{ applyWide(localStorage.getItem('psx_wide') !== '0'); }catch(e){ applyWide(t
       <button class="btn btn-sm" style="background:#7c2d12;color:#fff;border-color:#7c2d12;font-weight:700;" onclick="cmAgingOpen()">📒 A/R Aging</button>
       <!-- CUSTLINK-1 - 가격표와 안 이어진 거래처를 **보이게** 한다 (조용히 쌓이지 않게) -->
       <span id="cm-imslink" style="display:inline-flex;gap:6px;align-items:center;"></span>
+      <!-- WEBBULK-1 (2026-12-14) - 여러 거래처에 한꺼번에 로그인을 준다 -->
+      <button class="btn btn-sm" id="cm-weball" style="background:#0e7490;color:#fff;border-color:#0e7490;font-weight:700;" onclick="webBulkOpen()" title="Give every customer a website login in one go">🌐 Website logins</button>
       <button class="btn btn-sm btn-primary" onclick="openAddCustomer()">＋ Add Customer</button>
     </div>
     <div id="cust-body"><div class="muted">Loading...</div></div>
@@ -54785,6 +54787,188 @@ async function custWebSend(){
   if(el && !badN) el.value = '';
   try{ cwEmailTyped(); }catch(e){}
 }
+/* ═══ WEBBULK-1 (2026-12-14) - 여러 거래처에 한꺼번에 웹 로그인을 준다 ═══
+   [stated] 하윤: "한번에 다 보내는 방법은없는거야?"
+   한 곳씩 열어 보내면 79번을 눌러야 한다. 여기서 한 번에 본다.
+   ⚠ 비밀번호는 여전히 우리가 안 정한다 - 본인이 메일로 정한다.
+   ⚠ 가격표(customers)에 안 이어진 거래처는 보내지 않는다 - 자기 가격이 안 나온다.
+   ⚠ 메일은 시간당 한도가 있다. 걸리면 **멈추고** 어디까지 갔는지 적는다. */
+let _wbRows = null, _wbBusy = false, _wbStop = false;
+
+function wbTarget(cs){
+  try{ return cwEmailList(cs); }catch(e){ return []; }
+}
+/* 한 줄의 상태를 정한다. 보낼 주소도 같이 돌려준다 (이미 있는 것은 뺀다) */
+function wbRowFor(k, cs){
+  const name = (cs && cs.name) || k;
+  const ims  = cs && cs.imsId ? String(cs.imsId) : '';
+  const tier = String((cs && cs.priceTier) || '').trim();
+  const want = wbTarget(cs);
+  const have = (_webLogins && ims && _webLogins[ims]) ? _webLogins[ims].map(function(x){ return String(x||'').toLowerCase(); }) : [];
+  const todo = want.filter(function(e){ return have.indexOf(String(e).toLowerCase()) < 0; });
+  let st = 'ready', why = '';
+  if(!ims){ st = 'blocked'; why = 'not linked to a price sheet'; }
+  else if(!tier){ st = 'blocked'; why = 'no price tier'; }
+  else if(!want.length){ st = 'blocked'; why = 'no email on the customer card'; }
+  else if(!todo.length){ st = 'done'; why = have.length + ' already'; }
+  return { k:k, name:name, ims:ims, tier:tier, want:want, have:have, todo:todo, st:st, why:why };
+}
+async function webBulkScan(){
+  try{ await custWebLoadLogins(true); }catch(e){}
+  const rows = [];
+  Object.keys(custStore || {}).forEach(function(k){
+    const cs = custStore[k];
+    if(!cs || !cs.name) return;
+    rows.push(wbRowFor(k, cs));
+  });
+  rows.sort(function(a,b){
+    const o = { ready:0, done:1, blocked:2 };
+    if(o[a.st] !== o[b.st]) return o[a.st] - o[b.st];
+    return String(a.name).localeCompare(String(b.name));
+  });
+  _wbRows = rows;
+  return rows;
+}
+function wbCounts(){
+  const r = _wbRows || [];
+  const n = { ready:0, done:0, blocked:0, mails:0 };
+  r.forEach(function(x){
+    n[x.st]++;
+    if(x.st === 'ready') n.mails += x.todo.length;
+  });
+  return n;
+}
+function wbPillHtml(st, why){
+  const m = { ready:['will send','#0e7490','#ecfeff'],
+              done:['has a login','#15803d','#dcfce7'],
+              blocked:[why || 'cannot send','#b45309','#fffbeb'] }[st];
+  return '<span style="font-size:10px;font-weight:800;color:' + m[1] + ';background:' + m[2]
+    + ';border:1px solid ' + m[1] + '33;padding:1px 7px;border-radius:10px;white-space:nowrap;">' + esc(m[0]) + '</span>';
+}
+function webBulkHtml(){
+  const rows = _wbRows || [];
+  const n = wbCounts();
+  const td = 'padding:5px 9px;border-bottom:1px solid #f1f5f9;font-size:11.5px;vertical-align:top;';
+  const body = rows.map(function(r, i){
+    const on = r.st === 'ready';
+    return '<tr id="wb-tr-' + i + '" style="background:' + (i % 2 ? '#fcfcfb' : '#fff') + ';">'
+      + '<td style="' + td + 'text-align:center;">'
+      +   (on ? '<input type="checkbox" class="wb-cb" data-i="' + i + '" checked onchange="webBulkTick()" style="width:14px;height:14px;cursor:pointer;">' : '')
+      + '</td>'
+      + '<td style="' + td + 'font-weight:700;">' + esc(r.name)
+      +   (r.tier ? ('<div style="font-size:9.5px;font-weight:800;color:#64748b;">' + esc((typeof custTierLabel === 'function' ? custTierLabel(r.tier) : r.tier) || r.tier) + '</div>') : '')
+      + '</td>'
+      + '<td style="' + td + 'color:#334155;">'
+      +   (r.todo.length ? r.todo.map(function(e){ return esc(e); }).join('<br>')
+                         : (r.want.length ? ('<span style="color:#94a3b8;">' + r.want.map(function(e){ return esc(e); }).join('<br>') + '</span>') : '<span style="color:#cbd5e1;">—</span>'))
+      + '</td>'
+      + '<td style="' + td + 'text-align:center;">' + wbPillHtml(r.st, r.why) + '</td>'
+      + '<td style="' + td + 'text-align:left;min-width:150px;" id="wb-res-' + i + '"></td>'
+      + '</tr>';
+  }).join('');
+  return '<div style="padding:11px 16px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;gap:9px;align-items:center;flex-wrap:wrap;">'
+    +   '<button class="btn btn-sm" id="wb-go" onclick="webBulkRun()" style="background:#0e7490;color:#fff;border-color:#0e7490;font-weight:800;">'
+    +     '📧 Send ' + n.mails + ' invite' + (n.mails === 1 ? '' : 's') + '</button>'
+    +   '<button class="btn btn-sm" onclick="webBulkAll(true)">Tick all</button>'
+    +   '<button class="btn btn-sm" onclick="webBulkAll(false)">Tick none</button>'
+    +   '<span id="wb-sum" style="font-size:11.5px;color:#475569;margin-left:auto;">'
+    +     n.ready + ' to send · ' + n.done + ' already have one · ' + n.blocked + ' cannot</span>'
+    + '</div>'
+    + '<div id="wb-note" style="font-size:11.5px;font-weight:700;padding:0 16px;"></div>'
+    + '<div style="max-height:62vh;overflow-y:auto;">'
+    +   '<table class="etbl" style="width:100%;border-collapse:collapse;">'
+    +     '<thead><tr>'
+    +       '<th style="width:30px;"></th><th class="tl">Customer</th><th class="tl">Invite goes to</th>'
+    +       '<th style="width:96px;">Status</th><th class="tl" style="width:160px;">Result</th>'
+    +     '</tr></thead><tbody>' + body + '</tbody></table>'
+    + '</div>';
+}
+async function webBulkOpen(){
+  if(typeof canSeeCost === 'function' && !canSeeCost()){ showToast('⚠ Owner / Accounting only'); return; }
+  /* ⚠ 안쪽을 바꿀 때는 **제 이름을 가진 칸**을 바꾼다.
+     전에 `div > div:last-child` 로 찾았더니 카드 통째를 잡아서 머리줄까지 날렸다. */
+  kpiShell('modal-webbulk', '🌐 Website logins', '#0e7490',
+    '<div id="wb-wrap"><div style="padding:26px;text-align:center;color:#94a3b8;font-size:12.5px;">Reading the customer list…</div></div>',
+    'Each person sets their own password from the email. We never set it.', 1040, true);
+  await webBulkScan();
+  const box = document.getElementById('wb-wrap'); if(!box) return;   /* 그새 닫혔으면 그만 */
+  box.innerHTML = webBulkHtml();
+}
+function webBulkAll(on){
+  [].slice.call(document.querySelectorAll('.wb-cb')).forEach(function(c){ c.checked = !!on; });
+  webBulkTick();
+}
+function webBulkTick(){
+  const picked = [].slice.call(document.querySelectorAll('.wb-cb')).filter(function(c){ return c.checked; });
+  let mails = 0;
+  picked.forEach(function(c){ const r = (_wbRows||[])[Number(c.dataset.i)]; if(r) mails += r.todo.length; });
+  const b = document.getElementById('wb-go');
+  if(b) b.textContent = '📧 Send ' + mails + ' invite' + (mails === 1 ? '' : 's');
+}
+function wbNote(t, colour){
+  const el = document.getElementById('wb-note'); if(!el) return;
+  el.innerHTML = t ? ('<div style="padding:8px 0;color:' + (colour || '#475569') + ';">' + t + '</div>') : '';
+}
+function wbRes(i, txt, colour){
+  const el = document.getElementById('wb-res-' + i); if(!el) return;
+  el.innerHTML = '<div style="font-size:10.5px;font-weight:700;color:' + colour + ';">' + esc(txt) + '</div>';
+}
+async function webBulkRun(){
+  if(_wbBusy) return;
+  const picked = [].slice.call(document.querySelectorAll('.wb-cb')).filter(function(c){ return c.checked; })
+    .map(function(c){ return Number(c.dataset.i); });
+  if(!picked.length){ wbNote('Nothing is ticked.', '#b45309'); return; }
+  let mails = 0;
+  picked.forEach(function(i){ const r = (_wbRows||[])[i]; if(r) mails += r.todo.length; });
+  if(!confirm('Send ' + mails + ' invite' + (mails === 1 ? '' : 's') + ' to ' + picked.length
+    + ' customer' + (picked.length === 1 ? '' : 's') + '?\n\n'
+    + 'Each person gets an email asking them to set their own password.\n'
+    + 'They then see the contract prices for this customer on the website.')) return;
+  _wbBusy = true; _wbStop = false;
+  const b = document.getElementById('wb-go');
+  if(b){ b.disabled = true; }
+  let okN = 0, badN = 0, doneCust = 0;
+  for(const i of picked){
+    if(_wbStop) break;
+    const r = (_wbRows||[])[i]; if(!r) continue;
+    const tr = document.getElementById('wb-tr-' + i);
+    if(tr) tr.style.background = '#fffbeb';
+    let rowOk = 0, rowBad = 0, lastWhy = '';
+    for(const em of r.todo){
+      if(_wbStop) break;
+      if(b) b.textContent = 'Sending… ' + (okN + badN + 1) + '/' + mails;
+      try{
+        await ensureToken();
+        const rr = await fetch(STAFF_ADMIN_URL + '/customer/invite', { method:'POST',
+          headers:{ 'Content-Type':'application/json', Authorization:'Bearer ' + SESS.token },
+          body: JSON.stringify({ email: em, customer_id: r.ims, company_name: r.name,
+            redirect_to: 'https://pacific-sports-shop.pages.dev/reset-password.html' }) });
+        let j = null; try{ j = await r3json(rr); }catch(e){ j = null; }
+        if(!rr.ok || !j || !j.ok){
+          lastWhy = (j && j.error) ? String(j.error) : ('error ' + rr.status);
+          if(/rate|too many|limit/i.test(lastWhy)) _wbStop = true;
+          rowBad++; badN++;
+        }else{ rowOk++; okN++; }
+      }catch(e){ lastWhy = 'could not reach the server'; rowBad++; badN++; }
+    }
+    if(rowOk && !rowBad){ wbRes(i, '✓ sent ' + rowOk, '#15803d'); doneCust++; if(tr) tr.style.background = '#f0fdf4'; }
+    else if(rowOk && rowBad){ wbRes(i, rowOk + ' sent · ' + rowBad + ' failed', '#b45309'); if(tr) tr.style.background = '#fffbeb'; }
+    else if(rowBad){ wbRes(i, lastWhy || 'failed', '#b91c1c'); if(tr) tr.style.background = '#fef2f2'; }
+  }
+  if(b){ b.disabled = false; b.textContent = '📧 Send again'; }
+  _wbBusy = false;
+  let msg = '<b>' + okN + ' of ' + mails + ' sent</b>'
+    + (badN ? (' · ' + badN + ' failed') : '')
+    + ' · ' + doneCust + ' customer' + (doneCust === 1 ? '' : 's') + ' done';
+  if(_wbStop) msg += '<br>The mail server stopped us - it only takes so many an hour. '
+    + 'Wait an hour, reopen this screen and press Send again. The ones already done will not be sent twice.';
+  wbNote(msg, _wbStop ? '#b45309' : (badN ? '#b45309' : '#15803d'));
+  showToast('🌐 ' + okN + ' website login' + (okN === 1 ? '' : 's') + ' set');
+  try{ await custWebLoadLogins(true); }catch(e){}
+}
+/* 응답을 읽는 작은 도우미 - 본문이 비어 있어도 터지지 않게 */
+async function r3json(r){ try{ return await r.json(); }catch(e){ return null; } }
+
 function custImsScan(){
   const out = { linked:0, linkable:[], prOnly:0, imsOnly:[] };
   const list = (typeof _imsCustList !== 'undefined' && _imsCustList) ? _imsCustList : null;
