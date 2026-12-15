@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1495</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1496</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -1165,6 +1165,10 @@ function openReserveEditor(style, color, cust){
     </tr>`;
   }).join('');
   const custOpts = (typeof custAllNames==='function') ? custAllNames().map(n=>`<option value="${esc(n)}">`).join('') : '';
+  /* RSVDEL-1 - 이 거래처가 이 스타일/색에 잡아둔 박스를 센다 (전 사이즈 x SC/CA) */
+  let _delN = 0;
+  if(editCust!==null){ sizes.forEach(sz=>['SC','CA'].forEach(w=>{ _delN += rvAt(sz,w); })); }
+  const delBtn = (editCust!==null && _delN>0) ? '<span id="rsv-del-slot"></span>' : '';
   const ex=document.getElementById('modal-rsv'); if(ex) ex.remove();
   const div=document.createElement('div'); div.id='modal-rsv';
   div.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:120;display:flex;align-items:center;justify-content:center;padding:16px;';
@@ -1182,13 +1186,62 @@ function openReserveEditor(style, color, cust){
         <tbody>${rows}</tbody>
       </table>
     </div>
-    <div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end;">
-      <button class="btn" onclick="document.getElementById('modal-rsv').remove()">Cancel</button>
-      <button class="btn btn-primary" style="background:#7c3aed;border-color:#7c3aed;" onclick="saveReserveEditor('${esc(st)}','${esc(co)}')">💾 Save reserve</button>
+    <div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:space-between;align-items:center;">
+      <div id="rsv-del-wrap" style="display:flex;gap:6px;align-items:center;">${delBtn}</div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="document.getElementById('modal-rsv').remove()">Cancel</button>
+        <button class="btn btn-primary" style="background:#7c3aed;border-color:#7c3aed;" onclick="saveReserveEditor('${esc(st)}','${esc(co)}')">💾 Save reserve</button>
+      </div>
     </div></div>`;
   document.body.appendChild(div);
+  /* RSVDEL-1 - 이름에 따옴표가 있어도 안 깨지게, 단추는 속성이 아니라 요소로 건다 */
+  if(document.getElementById('rsv-del-slot')) rsvDeleteCancel(st, co, _delN);
 }
 function rsvEditRecalc(){ /* placeholder for live refill hints — refill recomputed on save/render */ }
+/* RSVDEL-1 (2026-12-15) - 거래처가 취소하면 예약을 바로 푼다.
+   창 안에서 한 번 더 묻는다. opener 쪽 confirm() 은 팝업 뒤에 깔려 앱이 멈춘다. */
+function _rsvBtn(txt, css, onClick, id){
+  const b=document.createElement('button');
+  b.className='btn'; b.textContent=txt; if(id) b.id=id;
+  if(css) b.style.cssText=css;
+  b.onclick=onClick;
+  return b;
+}
+function rsvDeleteAsk(style, color, n){
+  const wrap=document.getElementById('rsv-del-wrap'); if(!wrap) return;
+  wrap.innerHTML='';
+  const lab=document.createElement('span');
+  lab.style.cssText='font-size:11.5px;font-weight:700;color:#b91c1c;';
+  lab.textContent='Release ' + n + ' box(es)?';
+  wrap.appendChild(lab);
+  wrap.appendChild(_rsvBtn('Yes, release', 'background:#b91c1c;border-color:#b91c1c;color:#fff;',
+    function(){ rsvDeleteGo(style, color); }));
+  wrap.appendChild(_rsvBtn('No', '', function(){ rsvDeleteCancel(style, color, n); }));
+}
+function rsvDeleteCancel(style, color, n){
+  const wrap=document.getElementById('rsv-del-wrap'); if(!wrap) return;
+  wrap.innerHTML='';
+  wrap.appendChild(_rsvBtn('🗑 Release this reserve', 'color:#b91c1c;border-color:#fca5a5;',
+    function(){ rsvDeleteAsk(style, color, n); }, 'rsv-del-btn'));
+}
+function rsvDeleteGo(style, color){
+  const st=String(style||'').trim(), co=String(color||'').trim().toUpperCase();
+  const div=document.getElementById('modal-rsv'); if(!div) return;
+  const cust=String(window._rsvOrigCust||'').trim();
+  if(!cust){ showToast('Nothing to release'); return; }
+  let gone=0;
+  div.querySelectorAll('.rsv-in').forEach(inp=>{
+    const sz=inp.getAttribute('data-sz'), wh=inp.getAttribute('data-wh');
+    if(reservedForCust(st,co,sz,wh,cust)>0) gone++;
+    setReserve(st, co, sz, wh, 0, cust);
+  });
+  window._rsvOrigCust='';
+  div.remove();
+  if(typeof _lineAvailCache!=='undefined') _lineAvailCache={};
+  if(typeof renderBoxRoom==='function' && document.getElementById('bx-body')) renderBoxRoom();
+  if(typeof renderTable==='function' && typeof poLines!=='undefined' && poLines.length) renderTable();
+  showToast('🔓 Reserve released for ' + (cust||'(no name)') + ' (' + gone + ' size/wh) - shared with all staff');
+}
 function saveReserveEditor(style, color){
   const st=String(style||'').trim(), co=String(color||'').trim().toUpperCase();
   const div=document.getElementById('modal-rsv'); if(!div) return;
@@ -26243,17 +26296,12 @@ function renderWeb(){
     +     '가격이 없으면 그 스타일은 웹에서 값이 안 보이고, 사진이 없으면 회색 자리표시로 나온다. 오픈 전에 이 두 숫자를 0 으로 만드는 게 목표.'
     +   '</div>'
     + '</div>'
-    /* 👥 직원 계정은 psflowx 와 웹사이트가 같은 것을 쓴다 — 같은 Supabase, 같은 user_roles.
-       즉 psflowx 에 로그인되는 사람은 그 이메일·비번으로 웹사이트에도 그대로 로그인된다.
-       계정을 새로 만들려면 service key 가 필요해서 웹사이트 Staff 화면(워커)에서만 된다. */
-    + '<div class="card" style="padding:12px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
-    +   '<span style="font-size:16px;">👥</span>'
-    +   '<div style="flex:1;min-width:220px;">'
-    +     '<div style="font-size:12px;font-weight:800;color:#0f2a4a;">직원 로그인은 psflowx 계정 그대로</div>'
-    +     '<div style="font-size:10.5px;color:#64748b;margin-top:2px;line-height:1.5;">여기 로그인되는 사람은 <b>같은 이메일·비밀번호</b>로 웹사이트에도 로그인된다 (같은 <code>user_roles</code>). 새 직원 추가·역할 변경은 웹사이트 Staff 화면에서.</div>'
-    +   '</div>'
-    +   '<button class="btn btn-sm" style="background:#243425;color:#fff;border-color:#243425;font-weight:800;" onclick="window.open(\'' + WEB_SHOP + '/admin-staff.html\',\'_blank\')">👥 Staff 화면 열기</button>'
-    + '</div>';
+    /* STAFFBAN-1 (2026-12-15) - 직원 계정 띄를 통째로 지웠다.
+       [stated] 하윤: "이것도 필요없지 않나?"
+       ① 그 단추는 2026-12-11 에 막은 웹 직원 화면으로 가서, 누르면 안내 한 장으로 되돌아왔다.
+       ② 직원 계정은 psflowx 안의 Staff Management 에서 한다.
+       ③ psflowx 화면 글자는 영어로 쓰기로 했는데 저건 한글이었다. */
+    ;
 }
 
 /* ═══════════ 🌐 Web Orders (v798) ═══════════
