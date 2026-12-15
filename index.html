@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1496</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1497</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -1073,7 +1073,24 @@ function getRsv(){ try{ return JSON.parse(localStorage.getItem(LS_RSV)||'{}'); }
 function saveRsvLocal(m){ try{ localStorage.setItem(LS_RSV, JSON.stringify(m)); }catch(e){} }
 function rsvKey(style,color,size,wh){ return String(style||'').trim().toUpperCase()+'|'+String(color||'').trim().toUpperCase()+'|'+String(size||'').trim().toUpperCase()+'|'+(String(wh||'SC').toUpperCase()==='CA'?'CA':'SC'); }
 // 예약값 정규화: 신규는 [{cust,n,note}] 배열, 레거시는 {n,cust,note} → 배열로
-function _rsvArr(v){ if(!v) return []; if(Array.isArray(v)) return v.filter(x=>x&&Number(x.n)>0).map(x=>({cust:String(x.cust||''),n:Math.max(0,Math.round(Number(x.n)||0)),note:String(x.note||'')})); if(Number(v.n)>0) return [{cust:String(v.cust||''),n:Math.max(0,Math.round(Number(v.n)||0)),note:String(v.note||'')}]; return []; }
+function _rsvArr(v){ if(!v) return []; if(Array.isArray(v)) return v.filter(x=>x&&Number(x.n)>0).map(x=>({cust:String(x.cust||''),n:Math.max(0,Math.round(Number(x.n)||0)),note:String(x.note||''),cid:String(x.cid||'')})); if(Number(v.n)>0) return [{cust:String(v.cust||''),n:Math.max(0,Math.round(Number(v.n)||0)),note:String(v.note||''),cid:String(v.cid||'')}]; return []; }
+/* RSVCID-1 (2026-12-15) - 예약 이름으로 거래처 번호(imsId)를 찾는다.
+   정확히 맞는 카드가 먼저. 없으면 앞머리가 같은 카드가 딱 하나일 때만.
+   (예약은 "Mad Engine", 카드는 "Mad Engine Global LLC" 로 적혀 있다)
+   못 찾으면 빈 글자 - 그래도 예약 자체는 예전처럼 그대로 돈다. */
+function rsvCidFor(cust){
+  try{
+    const nm=String(cust||'').trim(); if(!nm) return '';
+    if(typeof custKey!=='function' || typeof custStore==='undefined' || !custStore) return '';
+    const want=custKey(nm);
+    let c=custStore[want];
+    if(!c){
+      const hits=Object.keys(custStore).filter(k=>k.indexOf(want+' ')===0);
+      if(hits.length===1) c=custStore[hits[0]];
+    }
+    return (c && c.imsId) ? String(c.imsId) : '';
+  }catch(e){ return ''; }
+}
 function rsvListAt(style,color,size,wh){ return _rsvArr(getRsv()[rsvKey(style,color,size,wh)]); }
 function reservedForCust(style,color,size,wh,cust){ const cu=String(cust||'').trim().toLowerCase(); const e=rsvListAt(style,color,size,wh).find(x=>x.cust.trim().toLowerCase()===cu); return e?e.n:0; }
 function reserveFor(style,color,size,wh){ const arr=rsvListAt(style,color,size,wh); if(!arr.length) return null; const custs=[...new Set(arr.map(x=>x.cust).filter(Boolean))]; return { n: arr.reduce((a,x)=>a+x.n,0), cust: custs.join(', '), note: (arr.find(x=>x.note)||{}).note||'', list: arr }; }
@@ -1102,7 +1119,7 @@ function setReserve(style,color,size,wh,n,cust,note){
   n=Math.max(0,Math.round(Number(n)||0));
   const cu=String(cust||'').trim();
   let arr=_rsvArr(m[k]).filter(x=>x.cust.trim().toLowerCase()!==cu.toLowerCase());
-  if(n>0) arr.push({cust:cu, n:n, note:String(note||'').trim()});
+  if(n>0) arr.push({cust:cu, n:n, note:String(note||'').trim(), cid:rsvCidFor(cu)});   /* RSVCID-1 */
   if(!arr.length) delete m[k]; else m[k]=arr;
   saveRsvLocal(m);
   _rsvSync(k, m[k]||null);
@@ -1164,7 +1181,17 @@ function openReserveEditor(style, color, cust){
       <td style="border:1px solid #e5e7eb;padding:3px 6px;background:#fff7ed;text-align:right;"><input class="fi num rsv-in" data-sz="${esc(sz)}" data-wh="CA" type="number" min="0" value="${rca||''}" placeholder="0" oninput="rsvEditRecalc()" style="width:56px;text-align:right;font-weight:800;">${rfCA?` <span class="rsv-rf" style="font-size:9px;color:#dc2626;font-weight:800;">⚠${rfCA}</span>`:''}</td>
     </tr>`;
   }).join('');
-  const custOpts = (typeof custAllNames==='function') ? custAllNames().map(n=>`<option value="${esc(n)}">`).join('') : '';
+  /* RSVSEL-1 (2026-12-15) - 거래처를 목록에서 고르게 한다.
+     [stated] 하윤: "우리 거래처들 쫙 나오고 거기서 선택하고 그 이후 reserve잡게"
+     ⚠ 예전 코드는 custAllNames() 를 불렀는데 그런 함수가 없어서 목록이 늘 비어 있었다.
+       그래서 이름을 손으로 쳤고, 카드 이름과 어긋났다 (Mad Engine <- Mad Engine Global LLC). */
+  let _rsvNames = [];
+  try{ Object.keys(custStore||{}).forEach(function(k){ const c=custStore[k]; if(c&&c.name) _rsvNames.push(String(c.name)); }); }catch(e){}
+  _rsvNames = [...new Set(_rsvNames)].sort(function(a,b){ return a.toLowerCase().localeCompare(b.toLowerCase()); });
+  /* 옛 예약이 카드에 없는 이름으로 적혀 있으면 그것도 고를 수 있게 남긴다 */
+  if(curCust && _rsvNames.indexOf(curCust) < 0) _rsvNames.unshift(curCust);
+  const custOpts = '<option value="">- pick a customer -</option>'
+    + _rsvNames.map(function(n){ return '<option value="' + esc(n) + '"' + (n===curCust?' selected':'') + '>' + esc(n) + '</option>'; }).join('');
   /* RSVDEL-1 - 이 거래처가 이 스타일/색에 잡아둔 박스를 센다 (전 사이즈 x SC/CA) */
   let _delN = 0;
   if(editCust!==null){ sizes.forEach(sz=>['SC','CA'].forEach(w=>{ _delN += rvAt(sz,w); })); }
@@ -1178,7 +1205,7 @@ function openReserveEditor(style, color, cust){
       <div style="font-weight:400;font-size:11px;color:#e9d5ff;margin-top:2px;">${editCust!==null?'Editing '+esc(editCust||'(no name)')+'’s reserve. ':'New reserve for a customer. '}Other customers’ reserves on the same item are kept. ⚠ = on-hand fell below total reserve → refill needed.</div></div>
     <div style="padding:10px 16px;display:flex;flex-direction:column;gap:8px;overflow-y:auto;">
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <div class="ff" style="flex:1;min-width:180px;"><label>Reserved for (customer)</label><input class="fi" id="rsv-cust" list="rsv-cust-list" value="${esc(curCust)}" placeholder="Customer name"><datalist id="rsv-cust-list">${custOpts}</datalist></div>
+        <div class="ff" style="flex:1;min-width:180px;"><label>Reserved for (customer)</label><select class="fi" id="rsv-cust" onchange="rsvCustHint()">${custOpts}</select><div id="rsv-cust-hint" style="font-size:10.5px;font-weight:700;margin-top:3px;min-height:13px;"></div></div>
         <div class="ff" style="flex:1;min-width:180px;"><label>Note (optional)</label><input class="fi" id="rsv-note" value="${esc(curNote)}" placeholder="e.g. hold till end of month"></div>
       </div>
       <table style="border-collapse:collapse;font-size:12px;width:100%;">
@@ -1196,6 +1223,19 @@ function openReserveEditor(style, color, cust){
   document.body.appendChild(div);
   /* RSVDEL-1 - 이름에 따옴표가 있어도 안 깨지게, 단추는 속성이 아니라 요소로 건다 */
   if(document.getElementById('rsv-del-slot')) rsvDeleteCancel(st, co, _delN);
+  rsvCustHint();
+}
+/* RSVCID-1 - 적은 이름이 어느 거래처 카드에 붙는지 바로 보여 준다.
+   안 붙으면 그 거래처는 웹사이트에서 제 예약분을 못 본다. */
+function rsvCustHint(){
+  const el=document.getElementById('rsv-cust-hint'); if(!el) return;
+  const nm=String((document.getElementById('rsv-cust')||{}).value||'').trim();
+  if(!nm){ el.textContent=''; return; }
+  const cid=rsvCidFor(nm);
+  if(!cid){ el.style.color='#b45309'; el.textContent='\u26a0 No customer card matches this name - they will not see it on the website'; return; }
+  let who=nm;
+  try{ Object.keys(custStore||{}).forEach(function(k){ const c=custStore[k]; if(c && String(c.imsId)===cid && c.name) who=c.name; }); }catch(e){}
+  el.style.color='#15803d'; el.textContent='\u2713 ' + who;
 }
 function rsvEditRecalc(){ /* placeholder for live refill hints — refill recomputed on save/render */ }
 /* RSVDEL-1 (2026-12-15) - 거래처가 취소하면 예약을 바로 푼다.
@@ -1246,6 +1286,7 @@ function saveReserveEditor(style, color){
   const st=String(style||'').trim(), co=String(color||'').trim().toUpperCase();
   const div=document.getElementById('modal-rsv'); if(!div) return;
   const cust=String((document.getElementById('rsv-cust')||{}).value||'').trim();
+  if(!cust){ showToast('Pick a customer first'); return; }   /* RSVSEL-1 */
   const note=String((document.getElementById('rsv-note')||{}).value||'').trim();
   const orig=String(window._rsvOrigCust||'').trim();
   // 거래처명을 바꿨으면 예전 이름 예약분 먼저 제거 (이 style/color 전 사이즈·창고)
