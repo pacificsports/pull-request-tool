@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1497</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1498</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -38622,6 +38622,7 @@ async function bxRptOpen(_keepOff){
       <label style="font-size:10.5px;color:var(--text2);">To email</label><input class="fi" id="rpt-email" placeholder="buyer@company.com" style="width:200px;">
       <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;color:#0e7490;cursor:pointer;white-space:nowrap;" title="Include the Incoming (in transit from factory) section in the report">
         <input type="checkbox" id="rpt-inc-on" ${hasInc?'checked':''} onchange="bxRptIncToggle(this.checked)" style="width:15px;height:15px;accent-color:#0e7490;cursor:pointer;">🚢 Incoming section</label>
+      <span id="rpt-incpos-wrap" style="display:${hasInc?'inline-flex':'none'};align-items:center;gap:4px;">${bxRptIncPosHtml()}</span>
       <div style="flex-basis:100%;height:0;"></div>
       <span style="font-size:10.5px;font-weight:800;color:#0f766e;white-space:nowrap;">Show customer</span>
       <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;color:#b45309;cursor:pointer;white-space:nowrap;" title="Stock you have promised to someone else is not really available — leave it out so the customer only sees what they can actually buy">
@@ -38722,10 +38723,42 @@ function bxRptIncDrop(ri){
     showToast('🚢 Incoming section removed');
   }
 }
+/* INCINLINE-1 - Incoming 을 어디에 둘까.
+     'bottom'  한 덩어리로 표 아래 (지금까지의 모양)
+     'inline'  스타일(또는 색)마다 그 재고 바로 밑에
+   [stated] 하윤: "1390 stock 아래 incoming 나오고 1290 stock 아래 1290 incoming 나오고"
+   까닭: 스타일이 여럿이면 아래 한 덩어리는 위아래를 눈으로 왔다갔다 해야 한다. */
+function bxRptIncPosSet(p){
+  window._bxRptIncPos = (p === 'inline') ? 'inline' : 'bottom';
+  try{
+    ['bottom','inline'].forEach(function(k){
+      const b = document.getElementById('rpt-ip-' + k);
+      if(!b) return;
+      const on = (k === window._bxRptIncPos);
+      b.style.background = on ? '#0e7490' : '#fff';
+      b.style.color = on ? '#fff' : '#64748b';
+      b.style.borderColor = on ? '#0e7490' : '#cbd5e1';
+    });
+  }catch(e){}
+}
+function bxRptIncPosHtml(){
+  const cur = (window._bxRptIncPos === 'inline') ? 'inline' : 'bottom';
+  const bt = (k, label, tip) =>
+    '<button class="btn btn-sm" id="rpt-ip-' + k + '" onclick="bxRptIncPosSet(\'' + k + '\')"'
+    + ' title="' + tip + '"'
+    + ' style="font-size:11px;padding:3px 10px;font-weight:800;border-radius:7px;'
+    + (k === cur ? 'background:#0e7490;color:#fff;border-color:#0e7490;'
+                 : 'background:#fff;color:#64748b;border-color:#cbd5e1;') + '">' + label + '</button>';
+  return '<label style="font-size:10.5px;color:var(--text2);white-space:nowrap;">Incoming</label>'
+    + bt('bottom', 'At the bottom', 'One \u{1F6A2} Incoming table under the stock table - the way it has always printed')
+    + bt('inline', 'Under each style', 'Each style shows its own incoming right under its stock rows - no scrolling up and down to compare');
+}
 function bxRptIncToggle(on){
   window._bxRptInc = !!on;
   const w = document.getElementById('rpt-inc-wrap');
   if(w) w.style.display = on ? '' : 'none';
+  const p = document.getElementById('rpt-incpos-wrap');
+  if(p) p.style.display = on ? 'inline-flex' : 'none';
 }
 function bxRptIncTot(ri){
   const sizes = window._bxRptSizes||[];
@@ -38913,9 +38946,41 @@ function bxRptDocHtml(){
     return (set && set.has(z)) ? '<span style="color:#9ca3af;">0</span>'
                                : '<span style="color:#d1d5db;">\u2014</span>';
   };
+  /* INCINLINE-1 - 스타일마다 제 incoming 을 바로 밑에 붙인 한 덩어리.
+     ⚠ 스타일로 묶어서 섞는다 - 색으로 보는 모드에서도 mkTable 이 다시 색으로 묶을 때
+       「들어온 차례」를 지키므로 한 색 안에서 스타일별로 재고->incoming 순서가 유지된다.
+     ⚠ 재고 줄이 없는 스타일(오는 것만 있는 스타일)도 빠뜨리지 않고 끝에 붙인다. */
+  const _incPos = (window._bxRptIncPos === 'inline') ? 'inline' : 'bottom';
+  const incInline = (_incPos === 'inline') && stkRows.length > 0 && incRows.length > 0;
+  const mixRows = (function(){
+    if(!incInline) return null;
+    const bySty = {};
+    incRows.forEach(function(r){ const k = String(r.s||''); (bySty[k] = bySty[k] || []).push(r); });
+    const mkInc = function(x){ return Object.assign({}, x, { _vk:'incVals', _tk:'incTot' }); };
+    const out = [], used = {};
+    let prev = null;
+    stkRows.forEach(function(r){
+      const k = String(r.s||'');
+      if(prev !== null && k !== prev && !used[prev]){
+        (bySty[prev]||[]).forEach(function(x){ out.push(mkInc(x)); });
+        used[prev] = 1;
+      }
+      out.push(Object.assign({}, r, { _vk:'vals', _tk:'tot' }));
+      prev = k;
+    });
+    if(prev !== null && !used[prev]){
+      (bySty[prev]||[]).forEach(function(x){ out.push(mkInc(x)); });
+      used[prev] = 1;
+    }
+    Object.keys(bySty).forEach(function(k){
+      if(used[k]) return;
+      bySty[k].forEach(function(x){ out.push(mkInc(x)); });
+    });
+    return out;
+  })();
   const nSz  = Math.max(szS.length, szI.length, 1);
   const shtW = Math.min(1240, 760 + Math.max(0, nSz - 6) * 60);
-  const mkTable = (rws, szs, valKey, totKey, headBg, accent, gt)=>{
+  const mkTable = (rws, szs, valKey, totKey, headBg, accent, gt, gtInc)=>{
     const W = colW(szs), pc = v=>(Math.round(v*100)/100)+'%';
     /* 칸에 실제로 몇 px 이 떨어지는지 보고 글자 크기를 맞춘다 — '1,000+' 가
        12px 이면 약 43px 필요하다. 칸이 그보다 좁으면 글자를 줄여야 안 넘친다. */
@@ -38958,20 +39023,29 @@ function bxRptDocHtml(){
              + 'border-top:2px solid #cbd5e1;border-bottom:1px solid #cbd5e1;font-size:12.5px;'
              + 'page-break-after:avoid;break-after:avoid;">' + inner + '</td></tr>';
       }
-      const zebra = (dataN++ % 2) ? 'background:#f8fafc;' : '';
+      /* INCINLINE-1 - 줄이 제 값칸을 들고 있으면 그것을 쓴다 (재고 줄과 incoming 줄이
+         한 표에 섞여 있을 때). 안 들고 있으면 표 전체의 값칸 그대로 - 옛 동작 그대로다. */
+      const _vk = r._vk || valKey, _tk = r._tk || totKey;
+      /* \u{1F6A2} 딱지와 하늘색 바탕은 **한 표에 섞여 있을 때만** 쓴다. Incoming 전용 표에서는
+         이미 표 위에 띠가 있어서 줄마다 또 붙이면 시끄럽다. */
+      const _isInc = !!r._vk && (r._vk === 'incVals');
+      const zebra = _isInc ? 'background:#f0fdff;' : ((dataN++ % 2) ? 'background:#f8fafc;' : '');
       /* ⚠ 첫 칸은 좁다 (색 이름 한 줄에 들어가라고 잡아둔 폭이다). 그래서 색으로 묶을 때는
          스타일 **번호만** 넣고 품명은 마우스 설명으로 돌린다 - 품명을 넣으면 줄마다 접힌다
          (v1097 에서 Item 칸이 줄마다 3줄로 접혔던 바로 그 사고). */
+      const _nm = byColor ? esc(r.s) : esc(r.c);
       const firstCell = byColor
         ? ('<td style="padding:6px 10px;white-space:nowrap;" title="'+esc(bxRptType(r.s))+'">'
-           + '<span style="font-family:Consolas,monospace;font-weight:800;">'+esc(r.s)+'</span></td>')
-        : ('<td style="padding:6px 10px;">'+esc(r.c)+'</td>');
+           + '<span style="font-family:Consolas,monospace;font-weight:800;'+(_isInc?'color:#0e7490;':'')+'">'+_nm+'</span>'
+           + (_isInc?' <span style="font-size:10px;font-weight:800;color:#0e7490;">\u{1F6A2} INCOMING</span>':'') + '</td>')
+        : ('<td style="padding:6px 10px;'+(_isInc?'color:#0e7490;':'')+'">'+_nm
+           + (_isInc?' <span style="font-size:10px;font-weight:800;color:#0e7490;">\u{1F6A2} INCOMING</span>':'') + '</td>');
       return head
         +'<tr style="border-top:1px solid #f1f5f9;'+zebra+'">'
         +firstCell
-        +(anyWh?whCell(r):'')
-        +szs.map((z,i)=>'<td style="'+szCell(i)+'">'+dCell(r,valKey,z)+'</td>').join('')
-        +'<td style="padding:6px 10px;text-align:right;font-weight:700;'+totLn+'color:'+accent+';">'+rptTotTxt(r,valKey,totKey)+'</td></tr>';
+        +(anyWh?(_isInc?'<td style="padding:6px 4px;text-align:center;white-space:nowrap;color:#0e7490;">\u{1F6A2}</td>':whCell(r)):'')
+        +szs.map((z,i)=>'<td style="'+szCell(i)+'">'+dCell(r,_vk,z)+'</td>').join('')
+        +'<td style="padding:6px 10px;text-align:right;font-weight:700;'+totLn+'color:'+(_isInc?'#0e7490':accent)+';">'+rptTotTxt(r,_vk,_tk)+'</td></tr>';
     }).join('');
     return '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px;border:1px solid #e5e7eb;table-layout:fixed;">'
     +'<colgroup><col style="width:'+pc(W.col)+';">'
@@ -38985,8 +39059,15 @@ function bxRptDocHtml(){
     +'<th width="'+pc(W.tot)+'" style="padding:6px 10px;text-align:right;'+totLn+'">Total</th></tr></thead><tbody>'
     + body
     +'</tbody><tfoot><tr style="background:#f8fafc;font-weight:700;border-top:2px solid #e5e7eb;">'
-    +'<td colspan="'+(1+(anyWh?1:0)+szs.length)+'" style="padding:8px 10px;text-align:right;">Total:</td>'
-    +'<td style="padding:8px 10px;text-align:right;color:'+accent+';white-space:nowrap;">'+gt.toLocaleString()+' pcs</td></tr></tfoot></table>';
+    +'<td colspan="'+(1+(anyWh?1:0)+szs.length)+'" style="padding:8px 10px;text-align:right;">'+(gtInc!=null?'Available now:':'Total:')+'</td>'
+    +'<td style="padding:8px 10px;text-align:right;color:'+accent+';white-space:nowrap;">'+gt.toLocaleString()+' pcs</td></tr>'
+    /* INCINLINE-1 - 한 표에 섞여 있을 때는 바닥에 두 줄: 지금 있는 것 / 오는 것 */
+    +(gtInc!=null
+      ? '<tr style="background:#ecfeff;font-weight:700;border-top:1px solid #a5f3fc;">'
+        +'<td colspan="'+(1+(anyWh?1:0)+szs.length)+'" style="padding:8px 10px;text-align:right;color:#0e7490;">\u{1F6A2} Incoming:</td>'
+        +'<td style="padding:8px 10px;text-align:right;color:#0e7490;white-space:nowrap;">'+gtInc.toLocaleString()+' pcs</td></tr>'
+      : '')
+    +'</tfoot></table>';
   };
   return '<div style="font-family:\'Pretendard Variable\',Pretendard,Arial,sans-serif;max-width:' + shtW + 'px;margin:0 auto;color:#111;font-size:13px;">'
     +'<table width="100%" cellpadding="0" cellspacing="0" style="background:#0f2a4a;">'
@@ -39004,11 +39085,16 @@ function bxRptDocHtml(){
     +(note?'<div style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:6px;padding:11px 15px;margin-bottom:16px;">'
       +'<div style="font-size:12px;font-weight:800;color:#92400e;margin-bottom:4px;">\u{1F4DD} Note from Pacific Sports</div>'
       +'<div style="font-size:13.5px;color:#78350f;white-space:pre-line;line-height:1.65;font-weight:600;">'+esc(note)+'</div></div>':'')
-    +(stkRows.length
-      ? '<div style="font-size:12px;font-weight:800;color:#0f2a4a;margin:0 0 6px;">\u{1F4E6} In Stock — Available Now</div>'
-        + mkTable(stkRows, szS, 'vals', 'tot', '#f3f4f6', '#0f2a4a', gtot)
-      : '')
-    +(incRows.length
+    +(incInline
+      ? '<div style="font-size:12px;font-weight:800;color:#0f2a4a;margin:0 0 6px;">\u{1F4E6} In Stock \u00b7 \u{1F6A2} Incoming</div>'
+        +(incEta?'<div style="background:#ecfeff;border:1px solid #a5f3fc;border-radius:6px;padding:8px 14px;margin:0 0 8px;font-size:12px;color:#155e75;">'
+          +'<b style="color:#0e7490;">\u{1F6A2} Incoming</b> \u00b7 '+esc(incEta)+'</div>':'')
+        + mkTable(mixRows, szS, 'vals', 'tot', '#f3f4f6', '#0f2a4a', gtot, incGtot)
+      : (stkRows.length
+          ? '<div style="font-size:12px;font-weight:800;color:#0f2a4a;margin:0 0 6px;">\u{1F4E6} In Stock — Available Now</div>'
+            + mkTable(stkRows, szS, 'vals', 'tot', '#f3f4f6', '#0f2a4a', gtot)
+          : ''))
+    +((!incInline && incRows.length)
       ? '<div style="background:#ecfeff;border:1px solid #a5f3fc;border-radius:6px;padding:10px 16px;margin:16px 0 8px;">'
         +'<div style="font-size:12px;font-weight:800;color:#0e7490;">\u{1F6A2} Incoming</div>'
         +(incEta?'<div style="font-size:12px;color:#155e75;margin-top:2px;">'+esc(incEta)+'</div>':'')
