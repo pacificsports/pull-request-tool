@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1498</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1499</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -14037,6 +14037,61 @@ function csPaysCard(cs){
    ⚠ 틀릴 때는 **보여주는 쪽**으로 틀린다 - 안 보이면 직원이 카드가 있는 줄도 모르고,
       보이면 한 번 확인하면 끝이다.
    ⚠ csPaysCard(카드 한 장) 는 그대로 둔다 - 이 함수가 그것을 쓴다. */
+/* WEBCREDIT-1 (2026-12-16) - 「이 거래처는 웹사이트에서 카드 없이 외상으로 주문해도 된다」
+   [stated] 하윤: "각 거래처마다 allow ordering on credit on the website을 체크 해놓을수있게"
+
+   ⭐⭐⭐ 왜 조건(termType)이나 customers.terms 를 안 보고 **따로 깃발을 두나**:
+     ① 두 표가 이미 어긋나 있다 (2026-12-16 실측): 웹 customers.terms 와 psflowx termType 이
+        **16곳에서 다른 말**을 한다. 그중 12곳은 psflowx 가 카드라는데 웹은 N30 이다.
+        어느 쪽을 읽어도 **카드 거래처에 외상이 열린다.**
+     ② 더 중요한 것 - **「조건이 Net 30 이다」와 「아무도 안 보는 새벽에 버튼 하나로
+        외상 주문을 내보내도 된다」는 다른 질문이다.** PO 는 사람이 한 번 보고 받는다.
+     그래서 짐작하지 않는다. 기본은 꺼짐이고, 하윤이 켜는 거래처만 열린다.
+
+   ⚠ 이 깃발만으로는 부족하다 - 워커가 **조건(net terms)도 같이** 확인해야 한다.
+     깃발은 「허락」이고 조건은 「며칠짜리냐」다. 둘 다 있어야 주문이 선다.
+   ⚠ 묶음(브랜드) 자식은 모회사를 따라간다 - 돈이 모회사로 모이므로 허락도 모회사 것이다. */
+function custWebCreditEff(name, cs){
+  try{
+    let c = cs;
+    if(!c){ c = custStore[custKey(name)] || {}; }
+    if(c.webCredit !== undefined && c.webCredit !== null) return !!c.webCredit;
+    try{
+      const g = (typeof custGroupStore === 'function') ? (custGroupStore(name) || {}) : {};
+      if(g !== c && g.webCredit !== undefined && g.webCredit !== null) return !!g.webCredit;
+    }catch(e){}
+    return false;
+  }catch(e){ return false; }
+}
+/* 한 건당 상한. 빈칸/0 이면 상한 없음. 묶음 자식은 모회사 값을 따른다. */
+function custWebCreditMax(name, cs){
+  try{
+    let c = cs;
+    if(!c){ c = custStore[custKey(name)] || {}; }
+    let v = Number(String(c.webCreditMax == null ? '' : c.webCreditMax).replace(/[^0-9.]/g,'')) || 0;
+    if(!v){
+      try{
+        const g = (typeof custGroupStore === 'function') ? (custGroupStore(name) || {}) : {};
+        if(g !== c) v = Number(String(g.webCreditMax == null ? '' : g.webCreditMax).replace(/[^0-9.]/g,'')) || 0;
+      }catch(e){}
+    }
+    return v > 0 ? v : 0;
+  }catch(e){ return 0; }
+}
+/* 깃발은 켰는데 조건이 비어 있으면 주문이 못 선다 - 화면이 그 자리에서 알려준다 */
+function custWebCreditReady(name, cs){
+  try{
+    let c = cs || custStore[custKey(name)] || {};
+    let tt = String(c.termType || '').trim();
+    if(!tt){
+      try{
+        const g = (typeof custGroupStore === 'function') ? (custGroupStore(name) || {}) : {};
+        if(g !== c) tt = String(g.termType || '').trim();
+      }catch(e){}
+    }
+    return /^[0-9]+$/.test(tt);
+  }catch(e){ return false; }
+}
 function custPaysCardEff(name, cs){
   try{
     let c = cs;
@@ -53973,6 +54028,37 @@ function cmTierChipHtml(k, cs){
     + '\uD83D\uDCB2 Price tier</span>'
     + cmTierSelHtml(k, cs, 'white-space:nowrap;', true) + '</span>';
 }
+/* WEBCREDIT-1 - 체크 + 한 건당 상한. 주의: Detail 카드와 List 표가 **이 함수 하나**를 쓴다
+   (거래처 설정을 한 군데에만 넣으면 반드시 어긋난다 - 전에 여러 번 당했다). */
+function cmWebCreditHtml(name, cs, small){
+  const k = esc(custKey(name));
+  const on = custWebCreditEff(name, cs);
+  const mx = custWebCreditMax(name, cs);
+  const ready = custWebCreditReady(name, cs);
+  const col = on ? (ready ? '#7c3aed' : '#b45309') : '#64748b';
+  const bd  = on ? (ready ? '#7c3aed' : '#b45309') : '#cbd5e1';
+  const tip = 'Let this customer place orders on the website without a card, billed on their terms. '
+            + 'Off by default. The website also needs net terms set in the TERMS box.';
+  let h = '<label title="' + tip + '" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:'
+    + (small ? '700' : '800') + ';cursor:pointer;vertical-align:middle;'
+    + (small ? 'margin-left:6px;' : 'border:1px solid ' + bd + ';background:' + (on ? col + '14' : '#fff') + ';border-radius:7px;padding:3px 9px;')
+    + 'color:' + col + ';">'
+    + '<input type="checkbox" ' + (on ? 'checked' : '') + ' onchange="cmSet(\'' + k + '\',\'webCredit\',this.checked)"'
+    + ' style="width:13px;height:13px;accent-color:' + (ready ? '#7c3aed' : '#b45309') + ';cursor:pointer;">🧾 Credit on web</label>';
+  if(on){
+    h += '<span style="display:inline-flex;align-items:center;gap:3px;margin-left:5px;vertical-align:middle;">'
+      + '<span style="font-size:10.5px;font-weight:700;color:#64748b;">max $</span>'
+      + '<input class="fi num" value="' + (mx ? mx.toLocaleString() : '') + '" placeholder="no cap"'
+      + ' title="Largest single order this customer may place on credit from the website. Blank means no cap."'
+      + ' oninput="this.value=this.value.replace(/[^0-9]/g,\'\').replace(/\\B(?=(\\d{3})+(?!\\d))/g,\',\')"'
+      + ' onchange="cmSet(\'' + k + '\',\'webCreditMax\',this.value)"'
+      + ' style="width:82px;text-align:right;font-family:Consolas,monospace;font-weight:700;font-size:11px;padding:2px 5px;"></span>';
+    if(!ready) h += '<span style="font-size:10.5px;font-weight:800;color:#b45309;margin-left:5px;vertical-align:middle;"'
+      + ' title="Pick Net 30 / Net 60 etc. in the TERMS box. Without it the website does not know how long they have to pay.">'
+      + '\u26a0 set TERMS first</span>';
+  }
+  return h;
+}
 function cmTypeChips(name, cs, isCC){
   const k = esc(custKey(name));
   const chip = (on, color, label, onch, title) =>
@@ -53984,6 +54070,8 @@ function cmTypeChips(name, cs, isCC){
      조건은 오른쪽 TERMS 칸에서 따로 고른다 (Net 30 + 카드 등록이 같이 되게). */
   return chip(custPaysCardEff(name, cs), '#065f46', '💳 Card on File', "cmSet('"+k+"','payCard',this.checked)", 'Card on file — this customer pays by card. Payment terms are the separate TERMS box, so Net 30 + card on file is fine.')
     + ' ' + chip(!!cs.webCust, '#0e7490', '🌐 Website', "cmSet('"+k+"','webCust',this.checked)", 'Website customer — new orders auto-tick 🌐 Website Customer')
+    /* WEBCREDIT-1 - 웹에서 카드 없이 외상 주문을 허락하는 깃발 (기본 꺼짐) */
+    + ' ' + cmWebCreditHtml(name, cs, false)
     /* INHOUSE-1 - 돈을 누가 걷는가. 체크 두 개가 아니라 **둘 중 하나**다 (2026-10-03)
        [stated] 하윤: "우리 여기에 In-House 옵션도 factor옆에 하나 만들자"
        ⚠⚠ 예전에는 🏦 Factored 체크 하나뿐이어서 **꺼진 상태가 두 가지 뜻**이었다 -
@@ -55340,6 +55428,8 @@ function renderCustomers(){
           <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;font-size:11px;font-weight:700;color:#0e7490;cursor:pointer;vertical-align:middle;" title="Website customer — new orders auto-check 🌐 Website Customer"><input type="checkbox" ${cs.webCust?'checked':''} onchange="cmSet('${esc(k)}','webCust',this.checked)" style="width:13px;height:13px;accent-color:#0e7490;cursor:pointer;">🌐 Website</label>
           <!-- PAYCARD-v1 - 조건과 따로. 「카드로 받는 거래처」 표시 -->
           <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;font-size:11px;font-weight:700;color:#065f46;cursor:pointer;vertical-align:middle;" title="Card on file — this customer pays by card. Terms are the separate column."><input type="checkbox" ${custPaysCardEff(custNameOfKey(k), cs)?'checked':''} onchange="cmSet('${esc(k)}','payCard',this.checked)" style="width:13px;height:13px;accent-color:#065f46;cursor:pointer;">💳 Card on File</label>
+          <!-- WEBCREDIT-1 - Detail 카드와 **같은** 함수 -->
+          ${cmWebCreditHtml(custNameOfKey(k), cs, true)}
           <!-- CUSTTIER-1 - Detail 카드와 **같은** 칸 -->
           <span style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;vertical-align:middle;white-space:nowrap;"><span style="font-size:11px;font-weight:700;color:#475569;white-space:nowrap;">💲 Tier</span>${cmTierSelHtml(esc(k), cs, 'width:104px;')}</span>
           <button class="btn btn-sm" style="border:none;padding:0 5px;margin-left:2px;" onclick="openCustLink('${esc(m.name)}')" title="Link/unlink as another brand of the same company">🔗</button>
