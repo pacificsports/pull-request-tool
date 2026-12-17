@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1502</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1503</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -56124,6 +56124,7 @@ async function custTierMoveUndo(){
   try{ psTierBadge(); }catch(e){}
   showToast('\u21b6 ' + n + ' price' + (n === 1 ? '' : 's') + ' put back');
 }
+let _cmTermFilled = '';   /* WCTERM-1 - 조건을 자동으로 채웠을 때 토스트에 쓸 값 */
 async function _cmSetDo(k, field, val){
   const cur = custStore[k] || {};
   if(field === 'creditLimit') cur.creditLimit = parseFloat(String(val).replace(/,/g,'')) || 0;
@@ -56138,7 +56139,28 @@ async function _cmSetDo(k, field, val){
      아래 기본 갈래가 String(val).trim() 을 하기 때문이다. 화면은 !! 로 읽어서 멀쩡해 보였지만,
      꺼면 빈 글자가 들어가고 DB 쪽 my_web_credit() 의 ::boolean 변환이 거기서 터진다.
      깃발은 반드시 참/거짓으로 박는다. */
-  else if(field === 'webCredit') cur.webCredit = !!val;
+  else if(field === 'webCredit'){
+    cur.webCredit = !!val;
+    /* WCTERM-1 (2026-12-17) - [stated] 하윤: "term이 없으면 자동으로 30일 term으로 선택되는걸로
+       만들자. 만약 우리가 따로 지정해놓은게 있으면 그 지정해놓은 텀으로 되는거고"
+       \u26a0 TERMS 칸이 **비어 있을 때만** 채운다. 'cc'(카드)처럼 이미 적힌 것은 안 건드린다 -
+          카드 거래처에 몰래 Net 30 을 적으면 인보이스 종이가 조용히 바뀐다.
+       차례: 묶음 모회사 -> 이 거래처의 지난 인보이스 -> 그래도 없으면 Net 30. */
+    if(cur.webCredit && !String(cur.termType || '').trim()){
+      const _nm = (typeof custNameOfKey === 'function') ? custNameOfKey(k) : (cur.name || '');
+      let _tt = '';
+      try{
+        const g = (typeof custGroupStore === 'function') ? (custGroupStore(_nm) || {}) : {};
+        if(g !== cur) _tt = String(g.termType || '').trim();
+      }catch(e){}
+      if(!/^[0-9]+$/.test(_tt)){
+        try{ _tt = String((custLastTermType(_nm) || {}).termType || '').trim(); }catch(e){ _tt = ''; }
+      }
+      if(!/^[0-9]+$/.test(_tt)) _tt = '30';
+      cur.termType = _tt;
+      _cmTermFilled = _tt;
+    }
+  }
   else if(field === 'noWeb') cur.noWeb = !!val;        /* WBSKIP-1 - 웹 로그인을 절대 안 준다 */
   /* CREDIT-1 - Coface rating. 1~10 만 저장한다. 그 밖이면 0 (= 안 적은 것) */
   else if(field === 'crRating'){
@@ -56154,7 +56176,11 @@ async function _cmSetDo(k, field, val){
   /* CUSTTERM-v1 - 진짜로 써졌는지 보고 말한다 (예전에는 무조건 Saved 라고 했다) */
   let ok = false;
   try{ ok = await saveCustomer(k, cur); }catch(e){ ok = false; }
-  showToast(ok ? '💾 Saved' : '\u26a0 NOT saved - the server refused it. Try again.');
+  /* WCTERM-1 - 조건을 같이 채웠으면 그 사실을 말한다. 조용히 바꾸면 안 된다. */
+  let _msg = ok ? '💾 Saved' : '\u26a0 NOT saved - the server refused it. Try again.';
+  if(ok && _cmTermFilled) _msg = '💾 Saved \u00b7 TERMS was empty, set to Net ' + _cmTermFilled;
+  _cmTermFilled = '';
+  showToast(_msg);
   renderCustomers();
 }
 function openCustAddr(cust){
