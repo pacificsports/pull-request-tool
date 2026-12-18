@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1507</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1508</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -26379,6 +26379,8 @@ function renderWeb(){
     +     '가격이 없으면 그 스타일은 웹에서 값이 안 보이고, 사진이 없으면 회색 자리표시로 나온다. 오픈 전에 이 두 숫자를 0 으로 만드는 게 목표.'
     +   '</div>'
     + '</div>'
+    /* TERMREQ-1 - 손님이 보낸 외상 조건 신청. 처리 안 한 것이 위로 온다. */
+    + trqPanelHtml()
     /* WVINLINE-1 - 웹샵 상태 바로 아래. 그린 다음에 채운다 (자료를 기다리느라 탭이 늦게 뜨면 안 된다) */
     + wvPanelHtml()
     /* STAFFBAN-1 (2026-12-15) - 직원 계정 띄를 통째로 지웠다.
@@ -26388,6 +26390,7 @@ function renderWeb(){
        ③ psflowx 화면 글자는 영어로 쓰기로 했는데 저건 한글이었다. */
     ;
   /* WVINLINE-1 - 판을 그린 **뒤에** 채운다. 자료가 아직 없으면 받아 와서 다시 그린다. */
+  try{ trqPanelMount(); }catch(e){}
   try{ wvPanelMount(); }catch(e){}
 }
 
@@ -44130,6 +44133,150 @@ function wvPaint(){
           'last ' + WV_DAYS + ' days \u00b7 orders from the website AND from POs are both counted',
           wvCartAllHtml());
 }
+/* ═══════════ TERMREQ-1 · 🧾 Terms Requests ═══════════
+   손님이 체크아웃에서 「Request terms」 를 보내면 term_requests 에 한 줄이 쌓인다.
+   메일도 sales@ 로 한 통 가지만, 메일은 놓칠 수 있어서 여기에도 둔다.
+   ⚠ 여기서 조건이 열리는 것은 아니다. 거래처 카드의 🧾 Credit on web 이 진짜 문이다. */
+let _trq = null;            /* null = 아직 못 읽음 */
+let _trqBusy = false;
+let _trqErr = '';
+let _trqAll = false;        /* 처리한 것까지 보여줄까 */
+
+async function trqLoad(force){
+  if(_trqBusy) return;
+  if(_trq && !force) return;
+  _trqBusy = true; _trqErr = '';
+  try{
+    const r = await sbFetch('/rest/v1/term_requests?select=*&order=created_at.desc&limit=300');
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    _trq = await r.json();
+  }catch(e){ _trq = null; _trqErr = String(e.message || e); }
+  _trqBusy = false;
+}
+
+function trqOpenCount(){
+  if(!Array.isArray(_trq)) return 0;
+  return _trq.filter(function(x){ return x.status === 'new' || x.status === 'sent'; }).length;
+}
+
+function trqMoney(n){
+  if(n == null || n === '') return '—';
+  const v = Number(n);
+  if(!isFinite(v)) return '—';
+  return '$' + v.toLocaleString(undefined, { maximumFractionDigits: 0 });
+}
+
+async function trqSet(id, st){
+  const row = (_trq || []).filter(function(x){ return x.id === id; })[0];
+  if(!row) return;
+  const who = (typeof SESS !== 'undefined' && SESS && SESS.email) || null;
+  const body = { status: st,
+                 handled_at: (st === 'new') ? null : new Date().toISOString(),
+                 handled_by: (st === 'new') ? null : who };
+  try{
+    const r = await sbFetch('/rest/v1/term_requests?id=eq.' + encodeURIComponent(id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      body: JSON.stringify(body) });
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const back = await r.json();
+    if(!Array.isArray(back) || !back.length) throw new Error('nothing changed');
+    /* 돌아온 줄로 갈아 끼운다 - 화면 기억으로 짐작하지 않는다 */
+    _trq = (_trq || []).map(function(x){ return x.id === id ? back[0] : x; });
+    trqPaint();
+  }catch(e){ alert('Could not update it — ' + String(e.message || e)); }
+}
+
+function trqRefresh(){
+  const el = document.getElementById('trq-body');
+  if(el) el.innerHTML = '<div class="muted" style="padding:10px;">Loading…</div>';
+  trqLoad(true).then(trqPaint);
+}
+function trqToggleAll(){ _trqAll = !_trqAll; trqPaint(); }
+
+function trqRowHtml(x){
+  const open = (x.status === 'new' || x.status === 'sent');
+  const col  = (x.status === 'new') ? '#b45309' : (x.status === 'sent' ? '#1d4ed8' : '#15803d');
+  const when = String(x.created_at || '').slice(0, 10);
+  const addr = String(x.address || '').split('\n').map(function(l){ return esc(l); }).join('<br>');
+  const done = (x.status === 'done' || x.status === 'declined');
+  return '<div style="border:1px solid var(--border);border-left:4px solid ' + col + ';border-radius:9px;'
+    +   'padding:11px 13px;margin-bottom:8px;background:' + (done ? '#f8fafc' : '#fff') + ';">'
+    + '<div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;">'
+    +   '<span style="font-size:13.5px;font-weight:800;color:#0f2a4a;">' + esc(x.company_name || '') + '</span>'
+    +   '<span style="font-family:Consolas,monospace;font-size:14px;font-weight:900;color:' + col + ';">'
+    +     trqMoney(x.requested_amount) + '</span>'
+    +   '<span style="font-size:10.5px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:' + col + ';">'
+    +     esc(x.status) + '</span>'
+    +   '<span style="margin-left:auto;font-size:10.5px;color:#94a3b8;">' + esc(when) + '</span>'
+    + '</div>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-top:7px;font-size:11.5px;color:#475569;line-height:1.55;">'
+    +   '<div>' + esc(x.contact_name || '') + (x.contact_name ? '<br>' : '')
+    +     '<a href="mailto:' + esc(x.email || '') + '">' + esc(x.email || '') + '</a><br>'
+    +     esc(x.phone || '') + '</div>'
+    +   '<div>' + addr + '</div>'
+    + '</div>'
+    + (x.note ? ('<div style="margin-top:7px;font-size:11.5px;color:#475569;background:#f8fafc;border-radius:7px;padding:7px 9px;">'
+                 + esc(x.note) + '</div>') : '')
+    + '<div style="margin-top:9px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">'
+    +   (x.status === 'new'
+        ? '<button class="btn btn-sm" onclick="trqSet(\'' + esc(x.id) + '\',\'sent\')" title="Filed with the credit insurer — waiting on their answer">→ Sent to insurer</button>' : '')
+    +   (open
+        ? '<button class="btn btn-sm" style="background:#15803d;color:#fff;border-color:#15803d;" onclick="trqSet(\'' + esc(x.id) + '\',\'done\')" title="Answer is in and the account is set — remember to turn on Credit on web on the customer card">✓ Done</button>'
+        + '<button class="btn btn-sm" onclick="trqSet(\'' + esc(x.id) + '\',\'declined\')" title="The insurer declined it">✕ Declined</button>' : '')
+    +   (done
+        ? '<span style="font-size:10.5px;color:#94a3b8;">'
+          + (x.handled_by ? esc(String(x.handled_by).split('@')[0]) + ' · ' : '')
+          + esc(String(x.handled_at || '').slice(0, 10))
+          + '</span><button class="btn btn-sm" style="margin-left:auto;" onclick="trqSet(\'' + esc(x.id) + '\',\'new\')">↶ Reopen</button>' : '')
+    + '</div>'
+    + '</div>';
+}
+
+function trqPaint(){
+  const el = document.getElementById('trq-body'); if(!el) return;
+  if(_trq === null){
+    el.innerHTML = '<div class="muted" style="padding:10px;">Could not read the terms requests'
+      + (_trqErr ? (' — ' + esc(_trqErr)) : '') + '</div>';
+    return;
+  }
+  const open = _trq.filter(function(x){ return x.status === 'new' || x.status === 'sent'; });
+  const shut = _trq.filter(function(x){ return x.status === 'done' || x.status === 'declined'; });
+  const list = _trqAll ? open.concat(shut) : open;
+  const hdr = document.getElementById('trq-count');
+  if(hdr) hdr.textContent = open.length ? ('(' + open.length + ')') : '';
+  if(!list.length){
+    el.innerHTML = '<div class="muted" style="padding:10px;">'
+      + (_trqAll ? 'No terms requests yet.' : 'Nothing waiting.'
+         + (shut.length ? (' ' + shut.length + ' handled — press Show handled to see them.') : ''))
+      + '</div>';
+    return;
+  }
+  el.innerHTML = list.map(trqRowHtml).join('');
+}
+
+function trqPanelMount(){
+  if(_trq === null && !_trqBusy){ trqLoad().then(trqPaint); return; }
+  if(_trq === null) return;
+  trqPaint();
+}
+
+function trqPanelHtml(){
+  return '<div class="card" style="padding:14px 16px;">'
+    + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">'
+    +   '<div style="font-size:12px;font-weight:800;color:#0f2a4a;">🧾 Terms Requests '
+    +     '<span id="trq-count" style="color:#b45309;"></span></div>'
+    +   '<button class="btn btn-sm" onclick="trqToggleAll()">' + (_trqAll ? 'Hide handled' : 'Show handled') + '</button>'
+    +   '<button class="btn btn-sm" onclick="trqRefresh()" style="margin-left:auto;">↻ Refresh</button>'
+    + '</div>'
+    + '<div style="font-size:11px;color:#64748b;margin-bottom:10px;">'
+    +   'Customers who asked us to open credit terms. File it with the insurer, then mark it here. '
+    +   'Marking it Done does <b>not</b> open terms — turn on 🧾 Credit on web on the customer card for that.'
+    + '</div>'
+    + '<div id="trq-body"><div class="muted" style="padding:10px;">Loading…</div></div>'
+    + '</div>';
+}
+
 /* Website 탭이 그릴 때 부른다. 자료가 아직 없으면 받아 온 뒤 다시 그린다. */
 function wvPanelMount(){
   if(_wv === null && !_wvBusy){ wvLoad().then(wvPaint); return; }
