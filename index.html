@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1510</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1511</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -26415,6 +26415,8 @@ function renderWeb(){
     +     '가격이 없으면 그 스타일은 웹에서 값이 안 보이고, 사진이 없으면 회색 자리표시로 나온다. 오픈 전에 이 두 숫자를 0 으로 만드는 게 목표.'
     +   '</div>'
     + '</div>'
+    /* WOPANEL-1 - 웹 주문을 여기 그대로 펜다. 누르지 않아도 보이고 찾을 수 있게. */
+    + woPanelHtml()
     /* TERMREQ-1 - 손님이 보낸 외상 조건 신청. 처리 안 한 것이 위로 온다. */
     + trqPanelHtml()
     /* WVINLINE-1 - 웹샵 상태 바로 아래. 그린 다음에 채운다 (자료를 기다리느라 탭이 늦게 뜨면 안 된다) */
@@ -26426,6 +26428,7 @@ function renderWeb(){
        ③ psflowx 화면 글자는 영어로 쓰기로 했는데 저건 한글이었다. */
     ;
   /* WVINLINE-1 - 판을 그린 **뒤에** 채운다. 자료가 아직 없으면 받아 와서 다시 그린다. */
+  try{ woPanelMount();  }catch(e){}
   try{ trqPanelMount(); }catch(e){}
   try{ wvPanelMount(); }catch(e){}
 }
@@ -26773,6 +26776,243 @@ async function webOrderCancelDo(id){
   else if(refund.skipped) t += ' · card not touched';
   if(wantMail && mailed === false) t += ' · ⚠ cancellation email failed — tell the customer yourself';
   showToast(t);
+}
+
+/* \u2550\u2550\u2550\u2550\u2550\u2550 WOPANEL-1 \u00b7 \u{1F310} Web Orders - Website 탭 안에 그대로 펜다 \u2550\u2550\u2550\u2550\u2550\u2550
+   [stated] 하윤 2026-12-29: "website tab 안에서도 이런식으로 오더를 볼수있었으면 좋\uucf00어.
+   지금은 오더 찾아 보기가 너무 어려워. 그리고 shipping method도 좀더 어딘가에 눈에 확뛰었으면 좋겠고"
+
+   손님이 My Account 에서 보는 그 카드 모양을 그대로 가져왔다:
+     - 줄을 스타일+색으로 묶고 사이즈를 한 줄에 펜다
+     - 배송 방법을 따로 한 줄 띄로 크게 뽑는다
+   누르는 단추(Import / Open / Cancel)는 전부 원래 쓰던 함수를 그대로 부른다.
+   \u26a0 [Show all] 로 불러온 예날 주문은 _webOrders 에 안 넣는다 - 타일 숫자가 틀어진다.
+      그래서 그 줄에는 Import 단추를 안 달고, psflowx 로 열기만 한다. */
+let _woPQ    = '';
+let _woPAll  = false;
+let _woPMore = null;
+let _woPBusy = false;
+
+function woPSz(a){ const i = SZ_ORD.indexOf(String(a||'').toUpperCase()); return i < 0 ? 999 : i; }
+
+/* 줄을 스타일+색+창고로 묶는다 */
+function woPGroups(o){
+  const ls = woLines(o), map = {}, out = [];
+  ls.forEach(function(l){
+    const k = l.style + '|' + l.color + '|' + l.wh;
+    if(!map[k]){ map[k] = { style:l.style, color:l.color, wh:l.wh, sizes:[], qty:0, amt:0, short:0 }; out.push(map[k]); }
+    const g = map[k];
+    let lack = 0;
+    try{ lack = Math.max(0, l.qty - woAvail(l.style, l.color, l.size, l.wh)); }catch(e){}
+    g.short += lack;
+    g.sizes.push({ size:l.size, qty:l.qty, lack:lack });
+    g.qty += l.qty;
+    g.amt += l.qty * l.price;
+  });
+  out.forEach(function(g){ g.sizes.sort(function(a,b){ return woPSz(a.size) - woPSz(b.size); }); });
+  return out;
+}
+
+function woPStatus(st){
+  const v = String(st||'').toLowerCase();
+  if(v === 'new')       return { t:'New',              c:'#b45309' };
+  if(v === 'accepted')  return { t:'Processing',       c:'#0d9488' };
+  if(v === 'partial')   return { t:'Partly shipped',   c:'#c2410c' };
+  if(v === 'ready')     return { t:'Ready for pickup', c:'#1d4ed8' };
+  if(v === 'shipped')   return { t:'Shipped',          c:'#15803d' };
+  if(v === 'delivered') return { t:'Delivered',        c:'#15803d' };
+  if(v === 'cancelled' || v === 'canceled') return { t:'Cancelled', c:'#b91c1c' };
+  return { t: (v ? esc(v.charAt(0).toUpperCase() + v.slice(1)) : '-'), c:'#64748b' };
+}
+
+/* \u{1F69A} 배송 방법 - 한 줄 띄로 크게. 하윤이 제일 보고 싶어하는 것이다. */
+function woPShipHtml(o){
+  const m  = String(o.shipping_method || '').trim();
+  const st = o.ship_to || {};
+  const pickup = /pick ?up/i.test(m);
+  const where  = [st.city, st.state].filter(Boolean).join(', ');
+  const tn   = String(o.tracking_number || '').trim();
+  const cost = Number(o.shipping_cost || 0);
+  const c  = pickup ? '#7c3aed' : '#0d9488';
+  const bg = pickup ? '#faf5ff' : '#f0fdfa';
+  return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;'
+    + 'background:' + bg + ';border-left:3px solid ' + c + ';border-radius:0 7px 7px 0;padding:9px 13px;margin:10px 0 8px;">'
+    +   '<span style="font-size:15px;line-height:1;">' + (pickup ? '\u{1F3EC}' : '\u{1F69A}') + '</span>'
+    +   '<span style="font-size:9.5px;font-weight:800;letter-spacing:.5px;color:#94a3b8;text-transform:uppercase;">'
+    +     (pickup ? 'Pickup' : 'Ship via') + '</span>'
+    +   '<span style="font-size:13.5px;font-weight:900;color:' + c + ';">' + esc(m || '(not set)') + '</span>'
+    +   (!pickup && where ? '<span style="font-size:12px;color:#475569;">\u2192 ' + esc(where) + '</span>' : '')
+    +   (cost > 0 ? '<span style="font-family:Consolas,monospace;font-size:11.5px;font-weight:800;color:#475569;">$' + cost.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) + '</span>' : '')
+    +   (tn ? '<span style="font-family:Consolas,monospace;font-size:11.5px;font-weight:800;color:#0f2a4a;margin-left:auto;">' + esc(tn) + '</span>' : '')
+    + '</div>';
+}
+
+function woPanelOpen(base){
+  try{ loadSaved(base); }catch(e){ showToast('\u26a0 ' + (e.message || String(e))); }
+}
+
+function woPCardHtml(o, live){
+  const S  = woPStatus(o.status);
+  const gs = woPGroups(o);
+  const id = esc(String(o.id));
+  const psb = (function(){ try{ return webOrderPsBase(o); }catch(e){ return null; } })();
+  const cxl = (function(){ try{
+      if(!psb) return false;
+      const hit = (savedCache||[]).find(x=>x.base === psb);
+      return !!(hit && typeof recCancelled === 'function' && recCancelled(hit));
+    }catch(e){ return false; } })();
+  const shortN = gs.filter(function(g){ return g.short > 0; }).length;
+  const paid = String(o.payment_status||'').toLowerCase() === 'paid';
+  const dt   = String(o.paid_at || o.created_at || '').slice(0,10);
+  const BTN  = 'border:none;border-radius:8px;padding:6px 14px;font-size:12px;font-weight:800;cursor:pointer;';
+
+  let btns = '';
+  if(live){
+    btns = psb
+      ? '<button onclick="webOrderGo(\'' + id + '\')" style="' + BTN + 'background:#0f2a4a;color:#fff;">Open \u203a</button>'
+      : '<button onclick="webOrderImport(\'' + id + '\')" style="' + BTN + 'background:#0d9488;color:#fff;">Import \u203a</button>';
+    btns += '<button onclick="webOrderCancelOpen(\'' + id + '\')" title="The customer asked to cancel - this also puts the money back on their card"'
+          + ' style="' + BTN + 'background:#fff;color:#b91c1c;border:1px solid #fca5a5;padding:6px 11px;">\u2715 Cancel</button>';
+  } else if(psb){
+    btns = '<button onclick="woPanelOpen(\'' + esc(String(psb)) + '\')" style="' + BTN + 'background:#0f2a4a;color:#fff;">Open \u203a</button>';
+  }
+
+  const lines = gs.map(function(g){
+    const szs = g.sizes.map(function(z){
+      return '<span style="white-space:nowrap;' + (z.lack ? 'color:#b91c1c;' : '') + '">'
+        + '<span style="font-size:10px;font-weight:800;color:#94a3b8;">' + esc(z.size) + '</span> '
+        + '<span style="font-family:Consolas,monospace;font-weight:800;">' + z.qty.toLocaleString() + '</span></span>';
+    }).join('');
+    const wc = g.wh === 'CA' ? '#c2410c' : '#1d4ed8';
+    return '<div style="display:flex;align-items:baseline;gap:10px;padding:7px 0;border-top:1px solid #f1f5f9;">'
+      +   '<span style="font-family:Consolas,monospace;font-size:12.5px;font-weight:800;color:#0f2a4a;flex:none;">#' + esc(g.style) + '</span>'
+      +   '<span style="font-size:12px;color:#334155;flex:none;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(g.color) + '</span>'
+      +   '<span style="font-size:9.5px;font-weight:800;flex:none;color:' + wc + ';background:' + (g.wh === 'CA' ? '#fff7ed' : '#eff6ff') + ';border-radius:4px;padding:1px 5px;">' + g.wh + '</span>'
+      +   '<span style="display:flex;gap:11px;flex-wrap:wrap;font-size:12px;">' + szs + '</span>'
+      +   (g.short ? '<span style="font-size:10px;font-weight:800;color:#b91c1c;flex:none;white-space:nowrap;">\u26a0 short ' + g.short.toLocaleString() + '</span>' : '')
+      +   '<span style="margin-left:auto;font-family:Consolas,monospace;font-size:12.5px;font-weight:800;flex:none;">' + g.qty.toLocaleString() + '</span>'
+      +   '<span style="font-family:Consolas,monospace;font-size:12px;font-weight:800;color:#475569;width:74px;flex:none;text-align:right;">$' + g.amt.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) + '</span>'
+      + '</div>';
+  }).join('');
+
+  return '<div style="border:1px solid var(--border);border-radius:10px;background:#fff;padding:12px 14px;margin-bottom:10px;">'
+    + '<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">'
+    +   '<span style="width:8px;height:8px;border-radius:50%;background:' + S.c + ';flex:none;"></span>'
+    +   '<span style="font-size:13px;font-weight:900;color:' + S.c + ';">' + S.t + '</span>'
+    +   (paid
+          ? '<span style="font-size:10px;font-weight:800;color:#15803d;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:20px;padding:2px 9px;">Paid</span>'
+          : '<span style="font-size:10px;font-weight:800;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:20px;padding:2px 9px;">Not paid</span>')
+    +   (psb
+          ? (cxl
+              ? '<span title="This order was cancelled on the psflowx side - the web order and the card still need finishing" style="font-size:10.5px;font-weight:800;color:#b91c1c;background:#fef2f2;border:1px solid #fca5a5;border-radius:20px;padding:2px 9px;">\u26a0 Cancelled in psflowx</span>'
+              : '<span title="Already in psflowx as ' + esc(String(psb)) + '" style="font-family:Consolas,monospace;font-size:10.5px;font-weight:800;color:#15803d;background:#f0fdf4;border:1px solid #86efac;border-radius:20px;padding:2px 9px;">\u2713 ' + esc(String(psb)) + '</span>')
+          : '')
+    +   '<span style="margin-left:auto;display:flex;gap:7px;">' + btns + '</span>'
+    + '</div>'
+    + '<div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;margin-top:7px;">'
+    +   '<span style="font-family:Consolas,monospace;font-size:14.5px;font-weight:900;color:#0f2a4a;">' + esc(woNum(o)) + '</span>'
+    +   '<span style="color:#cbd5e1;">\u00b7</span>'
+    +   '<span style="font-family:Consolas,monospace;font-size:13px;font-weight:800;">$' + Number(o.total_amount||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) + '</span>'
+    +   '<span style="color:#cbd5e1;">\u00b7</span>'
+    +   '<span style="font-size:12px;color:#475569;">' + Number(o.total_pcs||0).toLocaleString() + ' pcs</span>'
+    +   '<span style="margin-left:auto;font-size:11px;color:#94a3b8;">' + esc(dt) + '</span>'
+    + '</div>'
+    + '<div style="font-size:12.5px;font-weight:700;color:#334155;margin-top:3px;">' + esc(woCust(o)) + '</div>'
+    + woPShipHtml(o)
+    + lines
+    + (shortN ? '<div style="font-size:11px;font-weight:800;color:#b91c1c;margin-top:7px;">\u26a0 ' + shortN + ' line' + (shortN > 1 ? 's' : '') + ' short on stock - may ship as backorder</div>' : '')
+    + (o.notes ? '<div style="font-size:11.5px;color:#7c3aed;margin-top:7px;">\u{1F4DD} ' + esc(String(o.notes)) + '</div>' : '')
+    + '</div>';
+}
+
+function woPRows(){
+  const base = _woPAll ? (_woPMore || []) : (_webOrders || []);
+  const q = _woPQ.trim().toLowerCase();
+  if(!q) return base;
+  return base.filter(function(o){
+    let t = [o.order_number, o.company_name, o.contact_name, o.status, o.shipping_method, o.tracking_number].join(' ');
+    try{ ((o.items)||[]).forEach(function(it){ t += ' ' + it.style + ' ' + it.color; }); }catch(e){}
+    try{ const a = o.ship_to || {}; t += ' ' + a.city + ' ' + a.state; }catch(e){}
+    return t.toLowerCase().indexOf(q) >= 0;
+  });
+}
+
+async function woPanelLoadAll(){
+  if(_woPBusy) return;
+  _woPBusy = true;
+  try{
+    const r = await sbFetch('/rest/v1/web_orders?select=id,order_number,company_name,contact_name,items,'
+      + 'total_pcs,total_amount,ship_to,shipping_method,shipping_cost,tracking_number,notes,status,'
+      + 'payment_status,created_at,paid_at,shipped_at&order=created_at.desc&limit=150');
+    _woPMore = r.ok ? (await r.json()) : [];
+  }catch(e){ _woPMore = []; }
+  _woPBusy = false;
+}
+
+function woPanelPaint(){
+  const el = document.getElementById('wo-body'); if(!el) return;
+  if(_woPAll && _woPMore === null){
+    el.innerHTML = '<div class="muted" style="padding:10px;">Loading\u2026</div>';
+    woPanelLoadAll().then(woPanelPaint);
+    return;
+  }
+  const rows = woPRows();
+  const liveIds = {};
+  (_webOrders||[]).forEach(function(x){ liveIds[String(x.id)] = 1; });
+  el.innerHTML = rows.length
+    ? rows.map(function(x){ return woPCardHtml(x, !!liveIds[String(x.id)]); }).join('')
+    : '<div style="padding:20px;text-align:center;color:#94a3b8;font-size:12.5px;">'
+      + (_woPQ ? ('Nothing matches \u201c' + esc(_woPQ) + '\u201d')
+               : (_woPAll ? 'No web orders yet.' : 'No web orders waiting \u{1F389}'))
+      + '</div>';
+  const n = document.getElementById('wo-n'); if(n) n.textContent = String(rows.length);
+}
+
+function woPanelSearch(v){ _woPQ = String(v || ''); woPanelPaint(); }
+
+function woPanelToggleAll(){
+  _woPAll = !_woPAll;
+  const b = document.getElementById('wo-all');
+  if(b) b.textContent = _woPAll ? '\u2713 All orders' : 'Show all';
+  woPanelPaint();
+}
+
+function woPanelRefresh(){
+  _woPMore = null;
+  const el = document.getElementById('wo-body');
+  if(el) el.innerHTML = '<div class="muted" style="padding:10px;">Loading\u2026</div>';
+  try{
+    const p = (typeof webOrdersLoad === 'function') ? webOrdersLoad(true) : null;
+    if(p && p.then) p.then(function(){ woPanelPaint(); }); else woPanelPaint();
+  }catch(e){ woPanelPaint(); }
+}
+
+function woPanelMount(){
+  if(!_woPAll && !(_webOrders||[]).length){
+    try{
+      const p = (typeof webOrdersLoad === 'function') ? webOrdersLoad(true) : null;
+      if(p && p.then){ p.then(function(){ woPanelPaint(); }); return; }
+    }catch(e){}
+  }
+  woPanelPaint();
+}
+
+function woPanelHtml(){
+  return '<div class="card" style="padding:14px 16px;">'
+    + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">'
+    +   '<div style="font-size:12px;font-weight:800;color:#0f2a4a;">\u{1F310} Web Orders '
+    +     '<span id="wo-n" style="font-family:Consolas,monospace;color:#0d9488;">0</span></div>'
+    +   '<input id="wo-q" class="fi" value="' + esc(_woPQ) + '" placeholder="Order #, customer, style, colour, tracking\u2026"'
+    +     ' oninput="woPanelSearch(this.value)" style="width:300px;font-size:12px;padding:4px 8px;">'
+    +   '<button id="wo-all" class="btn btn-sm" onclick="woPanelToggleAll()">' + (_woPAll ? '\u2713 All orders' : 'Show all') + '</button>'
+    +   '<button class="btn btn-sm" onclick="woPanelRefresh()" style="margin-left:auto;">\u21bb Refresh</button>'
+    + '</div>'
+    + '<div style="font-size:11px;color:#64748b;margin-bottom:11px;">'
+    +   'Paid orders from the shop. [Import] fills the order form - from there it is exactly like any other PO. '
+    +   '[Show all] also lists orders that are already shipped, so you can look one up.'
+    + '</div>'
+    + '<div id="wo-body"><div class="muted" style="padding:10px;">Loading\u2026</div></div>'
+    + '</div>';
 }
 
 function webOrdersOpen(){
