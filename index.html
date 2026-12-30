@@ -314,7 +314,7 @@ body.po-dragging{user-select:none;}
   </span>
   <select id="lang-sel" onchange="setLang(this.value)" style="font-size:11px;padding:3px 6px;border-radius:5px;border:none;background:#1d3f66;color:#fff;"><option value="ko">한국어</option><option value="en">English</option><option value="es">Español</option></select>
   <button id="wide-btn" class="btn btn-sm" onclick="toggleWide()" title="화면 넓게 / 좁게 — 기본은 넓게 (이 브라우저에만 저장돼)" style="padding:2px 8px;font-size:10px;background:#1d3f66;color:#cfe0f2;border-color:#2b5384;">↔ Wide</button>
-  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1518</span>
+  <span id="app-ver" style="font-size:10px;color:#9fb8d4;">v1519</span>
 </div>
 <script>
 // ↔ 넓게 보기 — 브라우저마다 따로 저장 (v793)
@@ -26429,6 +26429,8 @@ function renderWeb(){
     + woPanelHtml()
     /* TERMREQ-1 - 손님이 보낸 외상 조건 신청. 처리 안 한 것이 위로 온다. */
     + trqPanelHtml()
+    /* WSIGNIN-1 - 초대한 사람 중 누가 진짜로 들어왔나. 검사기 클릭은 안 센다. */
+    + wsPanelHtml()
     /* WVINLINE-1 - 웹샵 상태 바로 아래. 그린 다음에 채운다 (자료를 기다리느라 탭이 늦게 뜨면 안 된다) */
     + wvPanelHtml()
     /* STAFFBAN-1 (2026-12-15) - 직원 계정 띄를 통째로 지웠다.
@@ -26440,6 +26442,7 @@ function renderWeb(){
   /* WVINLINE-1 - 판을 그린 **뒤에** 채운다. 자료가 아직 없으면 받아 와서 다시 그린다. */
   try{ woPanelMount();  }catch(e){}
   try{ trqPanelMount(); }catch(e){}
+  try{ wsPanelMount();  }catch(e){}
   try{ wvPanelMount(); }catch(e){}
 }
 
@@ -44707,6 +44710,155 @@ function trqPaint(){
   }
   el.innerHTML = list.map(trqRowHtml).join('');
 }
+
+
+/* WSIGNIN-1 (2026-12-30) - 누가 진짜로 가게에 들어왔나.
+   [stated] 하윤: "grandstand도 여기 들어가있나?"
+   거래처 회사의 메일 보안 장치(Check Point, Microsoft Safe Links 등)가 배달 직후
+   비밀번호 링크를 대신 눌러본다. Supabase 는 그걸 정상 로그인으로 적는다.
+   그래서 auth.users.last_sign_in_at 만 보면 「들어왔다」가 거짓으로 뜬다 -
+   2026-12-30 실측: 30명이 들어온 걸로 찍혔는데 그중 18명이 검사기였다
+   (로그인 시각이 초대 메일 보낸 그 분과 똑같고, 가게에서 한 장도 안 봤다).
+   그래서 여기서는 「가게에서 실제로 뭔가 봤나(web_views/web_orders)」로 센다. */
+let _ws = null, _wsBusy = false, _wsQ = '', _wsAll = false;
+
+async function wsLoad(){
+  if(_wsBusy) return _ws;
+  _wsBusy = true;
+  try{
+    const r = await sbFetch('/rest/v1/rpc/web_login_status', { method:'POST', body: JSON.stringify({}) });
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+
+    const seen = {}, bought = {};
+    try{
+      const v = await sbFetch('/rest/v1/web_views?select=customer_id&limit=5000');
+      if(v.ok) (await v.json()).forEach(function(x){ seen[String(x.customer_id)] = 1; });
+    }catch(e){}
+    try{
+      const o = await sbFetch('/rest/v1/web_orders?select=user_id,company_name&limit=500');
+      if(o.ok) (await o.json()).forEach(function(x){ bought[String(x.company_name || '')] = 1; });
+    }catch(e){}
+
+    _ws = (Array.isArray(j) ? j : []).map(function(x){
+      const active = !!seen[String(x.customer_id)] || !!bought[String(x.company_name || '')];
+      let state = 'never';                       /* 한 번도 안 열었다 */
+      if(x.last_sign_in && active) state = 'in';   /* 진짜 쓰고 있다 */
+      else if(x.last_sign_in)      state = 'bot';  /* 열린 적은 있는데 사람 흔적이 없다 */
+      return { co: x.company_name || '(no name)', em: String(x.email || '').toLowerCase(),
+               made: String(x.account_created || '').slice(0,10),
+               last: x.last_sign_in ? String(x.last_sign_in).slice(0,10) : '',
+               state: state };
+    }).sort(function(a,b){ return a.co < b.co ? -1 : (a.co > b.co ? 1 : (a.em < b.em ? -1 : 1)); });
+  }catch(e){
+    _ws = [];
+  }
+  _wsBusy = false;
+  return _ws;
+}
+
+function wsRows(){
+  const q = _wsQ.trim().toLowerCase();
+  let a = (_ws || []);
+  if(!_wsAll) a = a.filter(function(x){ return x.state !== 'in'; });
+  if(q) a = a.filter(function(x){ return (x.co + ' ' + x.em).toLowerCase().indexOf(q) >= 0; });
+  return a;
+}
+
+function wsTag(st){
+  if(st === 'in')  return '<span style="color:#15803d;font-weight:700;">&#10003; using the shop</span>';
+  if(st === 'bot') return '<span style="color:#b45309;font-weight:700;">link opened, no one arrived</span>';
+  return '<span style="color:#94a3b8;">never opened</span>';
+}
+
+function wsPaint(){
+  const el = document.getElementById('ws-body'); if(!el) return;
+  const all = (_ws || []);
+  const nIn  = all.filter(function(x){ return x.state === 'in';  }).length;
+  const nBot = all.filter(function(x){ return x.state === 'bot'; }).length;
+  const nNew = all.filter(function(x){ return x.state === 'never'; }).length;
+
+  const hd = document.getElementById('ws-count');
+  if(hd) hd.textContent = all.length ? ((nBot + nNew) + ' of ' + all.length + ' not in yet') : '';
+
+  const rows = wsRows();
+  let html = ''
+    + '<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:11.5px;color:#475569;margin-bottom:10px;">'
+    +   '<span><b style="color:#15803d;font-size:14px;">' + nIn + '</b> using the shop</span>'
+    +   '<span><b style="color:#b45309;font-size:14px;">' + nBot + '</b> link opened by their mail scanner</span>'
+    +   '<span><b style="color:#64748b;font-size:14px;">' + nNew + '</b> never opened</span>'
+    + '</div>';
+
+  if(!rows.length){
+    el.innerHTML = html + '<div class="muted" style="padding:10px;">Nothing matches.</div>';
+    return;
+  }
+
+  html += '<div style="max-height:360px;overflow:auto;">'
+    + '<table style="width:100%;border-collapse:collapse;font-size:11.5px;">'
+    + '<thead><tr style="text-align:left;color:#64748b;">'
+    +   '<th style="padding:5px 8px;border-bottom:1px solid #e2e8f0;">Customer</th>'
+    +   '<th style="padding:5px 8px;border-bottom:1px solid #e2e8f0;">Email</th>'
+    +   '<th style="padding:5px 8px;border-bottom:1px solid #e2e8f0;">Invited</th>'
+    +   '<th style="padding:5px 8px;border-bottom:1px solid #e2e8f0;">Where they stand</th>'
+    + '</tr></thead><tbody>'
+    + rows.map(function(x){
+        return '<tr>'
+          + '<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;">' + esc(x.co) + '</td>'
+          + '<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;color:#475569;">' + esc(x.em) + '</td>'
+          + '<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;color:#94a3b8;">' + esc(x.made) + '</td>'
+          + '<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;">' + wsTag(x.state)
+          + (x.state === 'bot' && x.last ? ('<span style="color:#94a3b8;"> &middot; ' + esc(x.last) + '</span>') : '')
+          + '</td></tr>';
+      }).join('')
+    + '</tbody></table></div>';
+
+  el.innerHTML = html;
+}
+
+function wsSearch(v){ _wsQ = v || ''; wsPaint(); }
+function wsToggleAll(){ _wsAll = !_wsAll; renderWeb(); }
+function wsRefresh(){ _ws = null; renderWeb(); }
+
+/* 지금 걸러진 줄의 메일 주소를 쉼표로 이어 클립보드에 넣는다 - 그대로 BCC 에 붙인다. */
+function wsCopy(){
+  const a = wsRows().map(function(x){ return x.em; }).filter(Boolean);
+  if(!a.length){ toast('Nothing to copy.'); return; }
+  const txt = a.join(', ');
+  try{
+    navigator.clipboard.writeText(txt).then(
+      function(){ toast('Copied ' + a.length + ' email addresses.'); },
+      function(){ toast('Could not copy.'); });
+  }catch(e){ toast('Could not copy.'); }
+}
+
+function wsPanelMount(){
+  if(_ws === null && !_wsBusy){ wsLoad().then(wsPaint); return; }
+  if(_ws === null) return;
+  wsPaint();
+}
+
+function wsPanelHtml(){
+  return '<div class="card" style="padding:14px 16px;">'
+    + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">'
+    +   '<div style="font-size:12px;font-weight:800;color:#0f2a4a;">&#128273; Who is actually in '
+    +     '<span id="ws-count" style="color:#b45309;"></span></div>'
+    +   '<input id="ws-q" placeholder="Customer or email..." oninput="wsSearch(this.value)" value="' + esc(_wsQ) + '" '
+    +     'style="font-size:11.5px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;width:200px;">'
+    +   '<button class="btn btn-sm" onclick="wsToggleAll()">' + (_wsAll ? 'Hide the ones already in' : 'Show everyone') + '</button>'
+    +   '<button class="btn btn-sm" onclick="wsCopy()">Copy these emails</button>'
+    +   '<button class="btn btn-sm" onclick="wsRefresh()" style="margin-left:auto;">&#8635; Refresh</button>'
+    + '</div>'
+    + '<div style="font-size:11px;color:#64748b;margin-bottom:10px;line-height:1.6;">'
+    +   'A customer\'s company mail scanner opens our password link on its own, and that counts as a sign-in '
+    +   'even though no person ever arrived &mdash; and it burns the one-time link, so the real person is locked out. '
+    +   'So this list does not trust sign-ins. It asks a harder question: has anyone from this customer actually '
+    +   'looked at something in the shop? Press <b>Copy these emails</b> to get the addresses for a BCC.'
+    + '</div>'
+    + '<div id="ws-body"><div class="muted" style="padding:10px;">Loading&hellip;</div></div>'
+    + '</div>';
+}
+
 
 function trqPanelMount(){
   if(_trq === null && !_trqBusy){ trqLoad().then(trqPaint); return; }
